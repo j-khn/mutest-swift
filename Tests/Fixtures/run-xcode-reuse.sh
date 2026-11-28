@@ -22,6 +22,8 @@ public func mutestCoveredValue() -> Bool {
 }
 
 public func mutestUncoveredValue() -> Bool { return true }
+
+public func mutestSharedReachedValue() -> Bool { return true }
 SWIFT
 
 cat >> "$fixture/$test_path" <<'SWIFT'
@@ -32,12 +34,14 @@ import XCTest
 final class BuildReuseXCTests: XCTestCase {
     func testMutestBuildReuseXCTest() {
         XCTAssertTrue(mutestCoveredValue())
+        XCTAssertTrue(mutestSharedReachedValue())
     }
 }
 
 struct BuildReuseSwiftTests {
     @Test func mutestBuildReuseSwiftTest() {
         #expect(mutestCoveredValue())
+        #expect(mutestSharedReachedValue())
     }
 }
 SWIFT
@@ -69,12 +73,13 @@ for pass in cold warm; do
         | tee "$artifacts/$pass.log"
 done
 
-python3 - "$artifacts" <<'PY'
+python3 - "$artifacts" "$fixture/$source_path" <<'PY'
 import json
 from pathlib import Path
 import sys
 
 root = Path(sys.argv[1])
+source_text = Path(sys.argv[2]).read_text()
 verdicts = []
 for name in ("cold", "warm"):
     assert "Narrowed the Xcode test build to: MutationTestIOSAppTests." in (root / f"{name}.log").read_text()
@@ -90,12 +95,22 @@ for name in ("cold", "warm"):
     baseline_output = "\n".join((root / name / "logs" / log).read_text() for log in original_logs)
     assert "testMutestBuildReuseXCTest" in baseline_output, baseline_output
     assert "mutestBuildReuseSwiftTest" in baseline_output, baseline_output
+    # A shared-schema mutant that the tests reach must still run and be killed; only the
+    # never-called function may be scored from the inactive run without its own test run.
+    source_lines = source_text.splitlines()
+    reached_line = next(i + 1 for i, line in enumerate(source_lines) if "func mutestSharedReachedValue" in line)
+    uncovered_line = next(i + 1 for i, line in enumerate(source_lines) if "func mutestUncoveredValue" in line)
+    reached = [m for m in mutants if m["line"] == reached_line]
+    assert reached and all(m["status"] == "killed" and m.get("activated") for m in reached), reached
+    skipped = [m for m in mutants if "No selected test reached" in (m.get("message") or "")]
+    assert skipped and all(m["line"] == uncovered_line for m in skipped), skipped
     verdicts.append({m["id"]: m["status"] for m in mutants})
 assert verdicts[0] == verdicts[1], verdicts
 assert "Compiled Xcode build cache available:" in (root / "warm.log").read_text()
 import re
 assert "Created reusable Xcode worker simulator" in (root / "cold.log").read_text()
 assert "Reusing Xcode worker simulator" in (root / "warm.log").read_text()
+assert re.search(r"[0-9]+ of [0-9]+ schema mutants are not reached", (root / "cold.log").read_text())
 assert re.search(r"Reusing Xcode worker simulator \S+ \(booted\)", (root / "warm.log").read_text())
 for name in ("cold", "warm"):
     starts = [float(m) for log in (root / name / "logs").glob("*.log")
