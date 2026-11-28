@@ -99,11 +99,13 @@ for name in ("cold", "warm"):
     # never-called function may be scored from the inactive run without its own test run.
     source_lines = source_text.splitlines()
     reached_line = next(i + 1 for i, line in enumerate(source_lines) if "func mutestSharedReachedValue" in line)
-    uncovered_line = next(i + 1 for i, line in enumerate(source_lines) if "func mutestUncoveredValue" in line)
+    # Never evaluated: the uncalled function, and the `?? false` default of a non-empty array.
+    unreached_lines = {next(i + 1 for i, line in enumerate(source_lines) if "func mutestUncoveredValue" in line),
+                       next(i + 1 for i, line in enumerate(source_lines) if "values.first ?? false" in line)}
     reached = [m for m in mutants if m["line"] == reached_line]
     assert reached and all(m["status"] == "killed" and m.get("activated") for m in reached), reached
     skipped = [m for m in mutants if "No selected test reached" in (m.get("message") or "")]
-    assert skipped and all(m["line"] == uncovered_line for m in skipped), skipped
+    assert skipped and {m["line"] for m in skipped} == unreached_lines, skipped
     verdicts.append({m["id"]: m["status"] for m in mutants})
 assert verdicts[0] == verdicts[1], verdicts
 assert "Compiled Xcode build cache available:" in (root / "warm.log").read_text()
