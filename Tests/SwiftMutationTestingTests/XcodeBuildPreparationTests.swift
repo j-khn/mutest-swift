@@ -7,7 +7,7 @@ import FoundationXML
 
 @Suite("Xcode build preparation")
 struct XcodeBuildPreparationTests {
-    @Test("cache leases are exclusive and incomplete work is discarded")
+    @Test("cache leases are exclusive and incomplete work is reused once before starting clean")
     func cacheRecovery() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -26,10 +26,24 @@ struct XcodeBuildPreparationTests {
         #expect(warm.directory == cache)
         #expect(FileManager.default.fileExists(atPath: product.path))
         warm.cleanup() // Simulate a run that did not complete.
+        let reused = try XcodeBuildWorkspace.open(cache: root, key: "compatible")
+        #expect(reused.directory == cache)
+        #expect(FileManager.default.fileExists(atPath: product.path))
+        reused.cleanup() // A second consecutive run that did not complete.
         let recovered = try XcodeBuildWorkspace.open(cache: root, key: "compatible")
-        defer { recovered.cleanup() }
         #expect(recovered.directory == cache)
         #expect(!FileManager.default.fileExists(atPath: product.path))
+        try FileManager.default.createDirectory(at: recovered.derivedData, withIntermediateDirectories: true)
+        try Data([1]).write(to: product)
+        try recovered.markComplete()
+        recovered.cleanup()
+        // A completed run resets the count, and an older release's empty marker counts as one.
+        let completed = try XcodeBuildWorkspace.open(cache: root, key: "compatible")
+        completed.cleanup()
+        try Data().write(to: cache.appendingPathComponent("in-progress"))
+        let legacy = try XcodeBuildWorkspace.open(cache: root, key: "compatible")
+        defer { legacy.cleanup() }
+        #expect(FileManager.default.fileExists(atPath: product.path))
         let other = try XcodeBuildWorkspace.open(cache: root, key: "different Xcode")
         defer { other.cleanup() }
         #expect(other.directory != cache)
@@ -69,6 +83,34 @@ struct XcodeBuildPreparationTests {
         #expect(!FileManager.default.fileExists(atPath: updated.root.appendingPathComponent("Delete.swift").path))
         let date = try FileManager.default.attributesOfItem(atPath: persistentUnchanged.path)[.modificationDate] as? Date
         #expect(date == Date(timeIntervalSince1970: 1000))
+    }
+
+    @Test("reusing an incomplete run restores left-over mutations with a new modification time")
+    func incompleteRunSourcesAreRestored() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: input.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+        let source = input.appendingPathComponent("Sources/Rules.swift")
+        try Data("return left && right".utf8).write(to: source)
+        let staged = ProjectSandbox(container: input, root: input, localPackages: [])
+        let cache = root.appendingPathComponent("cache")
+
+        let interrupted = try XcodeBuildWorkspace.open(cache: cache, key: "compatible")
+        let builder = try interrupted.prepare(staged).root.appendingPathComponent("Sources/Rules.swift")
+        // The run stops while a mutation is applied, and the builder file has an old time.
+        try Data("return left || right".utf8).write(to: builder)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: builder.path)
+        interrupted.cleanup()
+
+        let next = try XcodeBuildWorkspace.open(cache: cache, key: "compatible")
+        defer { next.cleanup() }
+        _ = try next.prepare(staged)
+        #expect(try Data(contentsOf: builder) == Data("return left && right".utf8))
+        let date = try #require(try FileManager.default.attributesOfItem(atPath: builder.path)[.modificationDate] as? Date)
+        #expect(date > Date(timeIntervalSince1970: 1000))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: builder.deletingLastPathComponent().path)
+        #expect(leftovers == ["Rules.swift"])
     }
 
     @Test("scope keeps selected test roots and leaves required hosts to implicit dependencies")

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.12 — unreleased
+
+- Keep compiled Xcode products after a failed or interrupted run instead of starting the next run cold. Changed source files are replaced and given a new modification time, so Xcode recompiles them. A second incomplete run in a row starts clean.
+- Replace files in the compiled build cache atomically, so an interrupted copy cannot leave new contents with an old modification time.
+- Share one compiled build cache entry between runs that select different test targets of the same scheme.
+- Retry build rule timeouts up to twice with the caller's build settings, including `--xcode-build-jobs 1`, instead of once with one build job.
+- Explain in the README that per-pull-request package paths make every run cold.
+
 ## v0.3.11 — 2026-11-28
 
 - Start simulator workers after the original Xcode build, reducing competition for resources during build plugins.

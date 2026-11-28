@@ -320,29 +320,29 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         let phase = label.hasPrefix("baseline-") ? "originalBuild" :
             (label.hasPrefix("isolated-") ? "isolatedBuild" : "schemaBuild")
         var result = try runRecorded(command, phase: phase, worker: worker)
-        let jobsIndex = command.arguments.firstIndex(of: "-jobs")
-        guard !result.timedOut, result.exitCode != 0,
-              Self.failedOnlyOnBuildRuleTimeouts(result.output),
-              jobsIndex.map({ command.arguments[$0 + 1] != "1" }) ?? true
-        else { return result }
-
-        mutationLog("Xcode build rules timed out during \(label); retrying once with one build job and the same DerivedData cache.")
-        var retry = command
-        if let jobsIndex {
-            retry.arguments[jobsIndex + 1] = "1"
-        } else {
-            retry.arguments += ["-jobs", "1"]
+        // Build rules such as formatter plugins can fail on their own wall-clock limits
+        // when the machine is busy. Xcode keeps finished work and plugin caches in the
+        // same DerivedData, so a retry with the caller's settings only repeats what did
+        // not finish. Lowering the job count would not shorten those rule limits and
+        // would serialize the whole compile that usually still follows.
+        var totalElapsed = result.elapsed
+        for attempt in 1...Self.maximumBuildRuleTimeoutRetries {
+            guard !result.timedOut, result.exitCode != 0, Self.failedOnlyOnBuildRuleTimeouts(result.output) else { break }
+            mutationLog("Xcode build rules timed out during \(label); retrying with the same build settings and DerivedData (retry \(attempt) of \(Self.maximumBuildRuleTimeoutRetries)).")
+            var retry = command
+            let retryLabel = attempt == 1 ? "\(label)-rule-timeout-retry" : "\(label)-rule-timeout-retry-\(attempt)"
+            retry.outputFile = log(retryLabel)
+            if let index = retry.arguments.firstIndex(of: "-resultBundlePath"), let bundle = try buildResultBundle(retryLabel) {
+                retry.arguments[index + 1] = bundle.path
+            }
+            result = try runRecorded(retry, phase: phase, worker: worker)
+            totalElapsed += result.elapsed
         }
-        let retryLabel = "\(label)-rule-timeout-retry"
-        retry.outputFile = log(retryLabel)
-        if let index = retry.arguments.firstIndex(of: "-resultBundlePath"), let bundle = try buildResultBundle(retryLabel) {
-            retry.arguments[index + 1] = bundle.path
-        }
-        let firstElapsed = result.elapsed
-        result = try runRecorded(retry, phase: phase, worker: worker)
-        result.elapsed += firstElapsed
+        result.elapsed = totalElapsed
         return result
     }
+
+    static let maximumBuildRuleTimeoutRetries = 2
 
     private func buildResultBundle(_ label: String) throws -> URL? {
         guard adapter.xcodeBuildOptions.buildTimingSummary else { return nil }

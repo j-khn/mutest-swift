@@ -15,10 +15,10 @@ private final class FakeXcode: @unchecked Sendable {
     private(set) var initialBuildSawBoot = false
     private(set) var maximumActiveBuilds = 0
     private var activeBuilds = 0
-    private var didFailRuleTimeoutBuild = false
+    private var ruleTimeoutBuildsFailed = 0
     let failSchema: Bool
     let failOriginalBuild: Bool
-    let failFirstBuildWithRuleTimeout: Bool
+    let ruleTimeoutBuilds: Int
     let timeoutFirstAttempt: Bool
     let mismatchBaseline: Bool
     let failInitialSchemaOnly: Bool
@@ -28,10 +28,10 @@ private final class FakeXcode: @unchecked Sendable {
     init(failSchema: Bool = false, failOriginalBuild: Bool = false, timeoutFirstAttempt: Bool = false,
          mismatchBaseline: Bool = false, failInitialSchemaOnly: Bool = false,
          failInactiveSchemaBaseline: Bool = false, failOriginalRecheck: Bool = false,
-         failWithoutActivation: Bool = false, failFirstBuildWithRuleTimeout: Bool = false) {
+         failWithoutActivation: Bool = false, failFirstBuildWithRuleTimeout: Bool = false, ruleTimeoutBuilds: Int? = nil) {
         self.failSchema = failSchema; self.timeoutFirstAttempt = timeoutFirstAttempt; self.mismatchBaseline = mismatchBaseline
         self.failOriginalBuild = failOriginalBuild
-        self.failFirstBuildWithRuleTimeout = failFirstBuildWithRuleTimeout
+        self.ruleTimeoutBuilds = ruleTimeoutBuilds ?? (failFirstBuildWithRuleTimeout ? 1 : 0)
         self.failInitialSchemaOnly = failInitialSchemaOnly
         self.failInactiveSchemaBaseline = failInactiveSchemaBaseline
         self.failOriginalRecheck = failOriginalRecheck
@@ -48,8 +48,8 @@ private final class FakeXcode: @unchecked Sendable {
             let hasBooted = simulators.snapshot().commands.contains { $0.first == "boot" }
             var shouldFailRuleTimeout = false
             lock.lock()
-            shouldFailRuleTimeout = failFirstBuildWithRuleTimeout && !didFailRuleTimeoutBuild
-            if shouldFailRuleTimeout { didFailRuleTimeoutBuild = true }
+            shouldFailRuleTimeout = ruleTimeoutBuildsFailed < ruleTimeoutBuilds
+            if shouldFailRuleTimeout { ruleTimeoutBuildsFailed += 1 }
             builds.append(command)
             buildSources.append(buildSource)
             initialBuildSawBoot = initialBuildSawBoot || (initial && hasBooted)
@@ -203,8 +203,8 @@ struct XcodeExecutionTests {
         }
     }
 
-    @Test("Build rule timeouts retry once with one job and the same DerivedData")
-    func buildRuleTimeoutRetriesSerially() throws {
+    @Test("Build rule timeouts retry with the same build jobs and DerivedData")
+    func buildRuleTimeoutRetriesWithSameSettings() throws {
         let fake = FakeXcode(failFirstBuildWithRuleTimeout: true)
         let result = try campaign(fake, workers: 1)
         #expect(result.timings.originalBuildSeconds == 0.10)
@@ -216,14 +216,10 @@ struct XcodeExecutionTests {
         let retry = fake.builds[1]
         #expect(first.outputFile.lastPathComponent == "baseline-build.log")
         #expect(retry.outputFile.lastPathComponent == "baseline-build-rule-timeout-retry.log")
+        #expect(retry.arguments == first.arguments)
         let firstJobs = try #require(first.arguments.firstIndex(of: "-jobs"))
-        let retryJobs = try #require(retry.arguments.firstIndex(of: "-jobs"))
         #expect(first.arguments[first.arguments.index(after: firstJobs)] == "2")
-        #expect(retry.arguments[retry.arguments.index(after: retryJobs)] == "1")
-        let firstDerivedData = try #require(first.arguments.firstIndex(of: "-derivedDataPath"))
-        let retryDerivedData = try #require(retry.arguments.firstIndex(of: "-derivedDataPath"))
-        #expect(first.arguments[first.arguments.index(after: firstDerivedData)] == retry.arguments[retry.arguments.index(after: retryDerivedData)])
-        #expect(fake.builds.filter { $0.outputFile.lastPathComponent.hasSuffix("-rule-timeout-retry.log") }.count == 1)
+        #expect(fake.builds.filter { $0.outputFile.lastPathComponent.contains("-rule-timeout-retry") }.count == 1)
         #expect(!fake.initialBuildSawBoot)
         let reportErrors = """
         error: ruleOne rule timed out in FileOne.swift.
@@ -233,13 +229,31 @@ struct XcodeExecutionTests {
         #expect(!XcodeMutationExecutor.failedOnlyOnBuildRuleTimeouts("error: compiler failed\nerror: ruleOne rule timed out in File.swift"))
     }
 
-    @Test("automatic Xcode build jobs retry once with one job")
-    func autoBuildJobs() throws {
-        let fake = FakeXcode(failFirstBuildWithRuleTimeout: true)
-        _ = try campaign(fake, workers: 1, jobs: nil)
-        #expect(!fake.builds[0].arguments.contains("-jobs"))
-        let jobs = try #require(fake.builds[1].arguments.firstIndex(of: "-jobs"))
-        #expect(fake.builds[1].arguments[jobs + 1] == "1")
+    @Test("automatic and single-job builds keep their job setting on rule timeout retries")
+    func ruleTimeoutRetryKeepsJobSetting() throws {
+        let automatic = FakeXcode(failFirstBuildWithRuleTimeout: true)
+        _ = try campaign(automatic, workers: 1, jobs: nil)
+        #expect(!automatic.builds[0].arguments.contains("-jobs"))
+        #expect(!automatic.builds[1].arguments.contains("-jobs"))
+
+        let single = FakeXcode(failFirstBuildWithRuleTimeout: true)
+        _ = try campaign(single, workers: 1, jobs: 1)
+        #expect(single.builds[1].outputFile.lastPathComponent == "baseline-build-rule-timeout-retry.log")
+        let jobs = try #require(single.builds[1].arguments.firstIndex(of: "-jobs"))
+        #expect(single.builds[1].arguments[jobs + 1] == "1")
+    }
+
+    @Test("rule timeouts retry at most twice, then report the build failure")
+    func ruleTimeoutRetriesAreBounded() throws {
+        let recovering = FakeXcode(ruleTimeoutBuilds: 2)
+        let result = try campaign(recovering, workers: 1)
+        #expect(result.timings.xcodeAttempts?.filter { $0.phase == "originalBuild" }.map(\.exitCode) == [65, 65, 0])
+        #expect(recovering.builds[2].outputFile.lastPathComponent == "baseline-build-rule-timeout-retry-2.log")
+
+        let persistent = FakeXcode(ruleTimeoutBuilds: 3)
+        #expect(throws: MutationEngineError.self) { try campaign(persistent, workers: 1) }
+        #expect(persistent.builds.count == 3)
+        #expect(!persistent.simulators.snapshot().commands.contains { $0.first == "boot" })
     }
 
     @Test("different baseline counts abort before any mutant runs and clean both workers")

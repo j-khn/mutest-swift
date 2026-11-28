@@ -37,7 +37,8 @@ public struct XcodeBuildOptions: Sendable {
 }
 
 /// The temporary case owns all of its files. A persistent case holds an
-/// exclusive lease until cleanup and leaves a dirty marker if a run aborts.
+/// exclusive lease until cleanup and leaves a dirty marker, counting consecutive
+/// incomplete runs, if a run fails or aborts.
 final class XcodeBuildWorkspace: @unchecked Sendable {
     let directory: URL
     private let lockDescriptor: Int32?
@@ -58,6 +59,9 @@ final class XcodeBuildWorkspace: @unchecked Sendable {
     var derivedData: URL { directory.appendingPathComponent("DerivedData", isDirectory: true) }
     private var sourceDirectory: URL { directory.appendingPathComponent("sources", isDirectory: true) }
     private var dirtyMarker: URL { directory.appendingPathComponent("in-progress") }
+
+    /// Consecutive incomplete runs whose compiled products are reused before the entry starts clean.
+    static let maximumIncompleteReuses = 1
 
     static func open(cache: URL, key: String) throws -> XcodeBuildWorkspace {
         let files = FileManager.default
@@ -82,10 +86,23 @@ final class XcodeBuildWorkspace: @unchecked Sendable {
         }
 
         let workspace = XcodeBuildWorkspace(directory: entry, lockDescriptor: descriptor)
+        var incompleteRuns = 0
         if files.fileExists(atPath: workspace.dirtyMarker.path) {
-            mutationLog("The last run left an incomplete compiled Xcode build cache; starting clean.")
-            try workspace.removeIfPresent(workspace.sourceDirectory)
-            try workspace.removeIfPresent(workspace.derivedData)
+            // An empty marker comes from an older release and stands for one incomplete run.
+            let recorded = (try? String(contentsOf: workspace.dirtyMarker, encoding: .utf8))
+                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            incompleteRuns = max(1, recorded ?? 1)
+            if incompleteRuns >= maximumIncompleteReuses + 1 {
+                mutationLog("The compiled Xcode build cache did not complete in \(incompleteRuns) consecutive runs; starting clean.")
+                try workspace.removeIfPresent(workspace.sourceDirectory)
+                try workspace.removeIfPresent(workspace.derivedData)
+                incompleteRuns = 0
+            } else {
+                // A failed or interrupted run leaves usable compiled products. The source
+                // sync below replaces any file that differs, with a new modification time,
+                // so Xcode recompiles whatever the earlier run left mutated or half-copied.
+                mutationLog("The last run did not complete; reusing its compiled Xcode products after resynchronizing the sources.")
+            }
         }
         for path in [workspace.sourceDirectory, workspace.derivedData] {
             if (try? files.destinationOfSymbolicLink(atPath: path.path)) != nil {
@@ -93,7 +110,7 @@ final class XcodeBuildWorkspace: @unchecked Sendable {
             }
         }
         let warm = files.fileExists(atPath: workspace.derivedData.path)
-        try Data().write(to: workspace.dirtyMarker, options: .atomic)
+        try Data(String(incompleteRuns + 1).utf8).write(to: workspace.dirtyMarker, options: .atomic)
         mutationLog("Compiled Xcode build cache \(warm ? "available" : "empty"): \(entry.path)")
         return workspace
     }
@@ -154,11 +171,21 @@ final class XcodeBuildWorkspace: @unchecked Sendable {
                     }
                     continue
                 }
-                if let previous { try files.removeItem(at: previous) }
-                try files.copyItem(at: input, to: path)
-                // touch only replaced files, even when the checkout supplies the
-                // same mtime and size for different versions of a file.
-                try files.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+                // Copy beside the destination, touch it, then rename it into place, so an
+                // interrupted run never leaves new contents with an old modification time.
+                // Touch only replaced files, even when the checkout supplies the same mtime
+                // and size for different versions of a file.
+                let staging = destination.appendingPathComponent(".mutest-sync-\(UUID().uuidString)")
+                try files.copyItem(at: input, to: staging)
+                try files.setAttributes([.modificationDate: Date()], ofItemAtPath: staging.path)
+                if let previous, oldKind?.isRegularFile != true || oldKind?.isSymbolicLink == true {
+                    try files.removeItem(at: previous)
+                }
+                guard rename(staging.path, path.path) == 0 else {
+                    let failure = errno
+                    try? files.removeItem(at: staging)
+                    throw MutationEngineError.invalidProject("Could not replace \(path.path) in the compiled build cache (errno \(failure)).")
+                }
             } else {
                 throw MutationEngineError.invalidProject("Unsupported file in Xcode cache inputs: \(input.path)")
             }

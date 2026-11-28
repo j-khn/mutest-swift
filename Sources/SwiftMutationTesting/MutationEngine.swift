@@ -318,12 +318,14 @@ public struct MutationEngine: Sendable {
             }
             let packages = xcodePackageOptions.commandLineArguments(defaultClonedSourcePackagesDirectory: nil, resolvingDependencies: false)
             let environment = ProcessInfo.processInfo.environment
+            // The selected test targets stay out of the key: narrowing only edits the staged
+            // scheme and plan, and one DerivedData serves different build roots of the same
+            // project, so changes in different packages share compiled hosts and dependencies.
             let key = [projectURL.resolvingSymlinksInPath().path, adapterProject.scheme ?? "", xcodeBuildOptions.testPlan ?? "",
                        simulatorTemplate?.fingerprint ?? adapterProject.destination ?? "", version.output,
                        xcodeBuildOptions.codeCoverage.map { String($0) } ?? "",
                        environment["DEVELOPER_DIR"] ?? "", environment["TOOLCHAINS"] ?? "",
                        environment["SDKROOT"] ?? "", environment["XCODE_XCCONFIG_FILE"] ?? "",
-                       narrowXcodeBuild ? selection.targets.sorted().joined(separator: "|") : "",
                        dependencyGraph.localPackages.map(\.path).sorted().joined(separator: "\n")] + packages + xcodebuildArguments
             xcodeBuildWorkspace = try XcodeBuildWorkspace.open(cache: cache, key: String(decoding: JSONEncoder().encode(key), as: UTF8.self))
         } else {

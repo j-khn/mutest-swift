@@ -209,14 +209,24 @@ the same source tree for the entire test command.
 
 For repeated runs on a trusted Mac runner, pass `--xcode-build-cache-dir` with
 a dedicated local path outside the checkout, output and dependency caches.
-Concurrent runs that find the cache busy use a temporary workspace. The next
-run discards incomplete build state after an interrupted run. Each campaign
-builds and validates the original code again. Omit the flag to use a temporary
-workspace. `--no-cache` controls the mutation verdict journal independently.
+Concurrent runs that find the cache busy use a temporary workspace. After a
+failed or interrupted run, the next run keeps the compiled products and
+replaces any source file that differs, so Xcode recompiles only those files.
+If a second run in a row also does not complete, the next run starts clean.
+Each campaign builds and validates the original code again. Omit the flag to
+use a temporary workspace. `--no-cache` controls the mutation verdict journal
+independently.
+
 Keep the checkout location, explicit package directory paths, and Xcode
-toolchain stable across runs for cache reuse. The cache uses separate entries
-for different build inputs such as a changed scheme or toolchain. To reclaim
-disk space, remove the dedicated cache directory while no runs are using it.
+toolchain stable across runs for cache reuse. In particular, do not put a pull
+request number or run ID in `--cloned-source-packages-dir` or
+`--package-cache-path`: a new path gives a new, cold cache entry, and Xcode
+would rebuild the packages anyway. Build tool plugins usually keep their own
+caches in DerivedData, so a warm entry also makes plugins such as formatters
+and linters faster. The cache uses separate entries for different build inputs
+such as a changed scheme or toolchain. Runs that select different test targets
+share one entry. To reclaim disk space, remove the dedicated cache directory
+while no runs are using it.
 
 When you select specific tests or test targets, mutest-swift narrows the
 shared scheme and test plan in its isolated copy. Xcode builds the selected
@@ -296,7 +306,7 @@ Mutation types include changing comparisons, Boolean values, logical and arithme
 
 - Xcode simulator runs can use up to `--workers` workers (default: `2`). Swift package runs use parallel workers with Swift Testing; packages that use XCTest run serially.
 - Xcode chooses its build job count unless you pass `--xcode-build-jobs`. Simulator workers start after the original build completes, reducing competition for build resources. Mutant tests can run in parallel after startup.
-- If an Xcode build fails only because build rules time out, mutest-swift retries once with one build job and the same DerivedData folder. The retry can reuse successful cache entries from the first attempt; other build errors are not retried.
+- If an Xcode build fails only because build rules time out, mutest-swift retries up to twice with the same build settings and DerivedData folder. The retry reuses finished work and plugin caches from the earlier attempt. The retry does not lower the job count, because that does not lengthen a rule's own time limit and would slow the compile that follows. Other build errors and the outer `--build-timeout` are not retried.
 - A source folder can contain hundreds of mutants. Xcode starts a test command for each one, so a 365-mutant run with one worker can take over an hour even if the selected tests take only seconds inside the simulator. The CLI shows the file and mutant counts and a time guide before mutant runs. For a quick local check, pass one or more specific files with `--mutation-source`; the selected tests stay the same.
 - Before running mutants, Xcode tests must pass on the original code and on the compiled schema with all mutants inactive. If the inactive schema fails, the tool retries it, checks the original tests again, and identifies a smaller incompatible group only when the original tests stay stable. It stops without a score rather than reporting false kills.
 - Xcode build files and downloaded dependencies stay in a temporary folder outside your copied source tree, so project-wide lint plugins do not scan that build folder. The folder is removed when the run finishes or fails. Your project's lint plugins still run normally.
