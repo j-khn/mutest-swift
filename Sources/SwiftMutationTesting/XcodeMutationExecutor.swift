@@ -87,6 +87,7 @@ final class XcodeMutationExecutor: @unchecked Sendable {
     private let commandRunner: XcodeCommandRunner
     private let cleanupRunner: XcodeCommandRunner
     private let workerRegistryDirectory: URL?
+    private let reusableWorkerDirectory: URL?
     private let buildWorkspace: XcodeBuildWorkspace?
 
     init(configuration: RunConfiguration, adapter: NativeTestAdapter, selection: ResolvedTestSelection,
@@ -95,12 +96,13 @@ final class XcodeMutationExecutor: @unchecked Sendable {
          onCompletion: @escaping @Sendable (MutationCandidate, MutantStatus) -> Void,
          commandRunner: @escaping XcodeCommandRunner = { try ProcessRunner().run($0) },
          cleanupRunner: @escaping XcodeCommandRunner = { try ProcessRunner(ignoresCancellation: true).run($0) },
-         workerRegistryDirectory: URL? = nil) {
+         workerRegistryDirectory: URL? = nil, reusableWorkerDirectory: URL? = nil) {
         self.configuration = configuration; self.adapter = adapter; self.selection = selection
         self.sandbox = sandbox; self.output = output; self.sources = sources
         self.onVerdict = onVerdict; self.onCompletion = onCompletion
         self.commandRunner = commandRunner; self.cleanupRunner = cleanupRunner
         self.workerRegistryDirectory = workerRegistryDirectory
+        self.reusableWorkerDirectory = reusableWorkerDirectory
         self.buildWorkspace = buildWorkspace
     }
 
@@ -110,7 +112,10 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         let workspace = try buildWorkspace ?? XcodeBuildWorkspace()
         defer { if buildWorkspace == nil { workspace.cleanup() } }
         let pool = try XcodeSimulatorPool(template: template, count: workerCount, output: output,
-            registryDirectory: workerRegistryDirectory ?? XcodeSimulatorPool.persistentRegistryDirectory(), deferBoot: true, run: commandRunner, teardownRun: cleanupRunner)
+            registryDirectory: workerRegistryDirectory ?? XcodeSimulatorPool.persistentRegistryDirectory(), deferBoot: true,
+            reusableDirectory: adapter.xcodeBuildOptions.reuseSimulatorWorkers
+                ? (reusableWorkerDirectory ?? XcodeSimulatorPool.reusableRegistryDirectory()) : nil,
+            run: commandRunner, teardownRun: cleanupRunner)
         var cleaned = false
         // Xcode may finish writing result attachments after an attempt returns.
         // Sweep this campaign's bundles again after worker teardown to catch late files.
@@ -375,6 +380,10 @@ final class XcodeMutationExecutor: @unchecked Sendable {
     private func prepareAndValidateWorkers(pool: XcodeSimulatorPool, derivedData: URL) throws -> TimeInterval {
         let started = Date()
         try snapshotWorkers(pool: pool, derivedData: derivedData)
+        for worker in pool.workers where pool.reusedWorkerIDs.contains(worker.simulatorID) {
+            // A reused device still has the previous run's host apps and their data.
+            try pool.removeHostApps(worker, hostBundleIDs: worker.artifacts?.hostBundleIDs ?? [])
+        }
         let before = state.snapshot().baselineCounts.count
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = pool.workers.count

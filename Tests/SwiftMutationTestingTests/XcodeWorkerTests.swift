@@ -5,6 +5,7 @@ import Testing
 final class FakeSimulators: @unchecked Sendable {
     private let lock = NSLock()
     private var devices: [String: String] = ["user-simulator": "My Simulator"]
+    private var states: [String: String] = [:]
     private var commands: [[String]] = []
     private var activeBoots = 0
     private(set) var maximumActiveBoots = 0
@@ -45,10 +46,13 @@ final class FakeSimulators: @unchecked Sendable {
         case "clone":
             output = UUID().uuidString; devices[output] = args[2]
         case "list":
-            let root = ["devices": ["runtime": devices.map { ["udid": $0.key, "name": $0.value] }]]
+            let root = ["devices": ["runtime": devices.map { ["udid": $0.key, "name": $0.value, "state": states[$0.key] ?? "Shutdown"] }]]
             output = String(data: try JSONSerialization.data(withJSONObject: root), encoding: .utf8)!
         case "boot" where failBoot: code = 1
-        case "delete": devices.removeValue(forKey: args[1])
+        case "boot" where states[args[1]] == "Booted": code = 149
+        case "boot": states[args[1]] = "Booted"
+        case "shutdown": states[args[1]] = "Shutdown"
+        case "delete": devices.removeValue(forKey: args[1]); states.removeValue(forKey: args[1])
         case "spawn": output = launchctlOutput
         default: break
         }

@@ -103,7 +103,7 @@ private final class FakeXcode: @unchecked Sendable {
 
 @Suite("Xcode scheduling", .serialized)
 struct XcodeExecutionTests {
-    private func campaign(_ fake: FakeXcode, workers: Int = 2, jobs: Int? = 2) throws -> XcodeMutationExecutionResult {
+    private func campaign(_ fake: FakeXcode, workers: Int = 2, jobs: Int? = 2, reusableWorkers: URL? = nil) throws -> XcodeMutationExecutionResult {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Executor \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -111,10 +111,10 @@ struct XcodeExecutionTests {
         try source.write(to: root.appendingPathComponent("Rules.swift"), atomically: true, encoding: .utf8)
         let config = RunConfiguration(project: .init(kind: .xcodeProject, path: "Fixture.xcodeproj", scheme: "Fixture", testTarget: "FixtureTests"), operators: [.boolean, .logical], operatorTier: "experimental", timeouts: .init(buildSeconds: 10, baselineSeconds: 10, mutantSeconds: 10), parallelism: workers)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("report/logs"), withIntermediateDirectories: true)
-        let executor = XcodeMutationExecutor(configuration: config, adapter: .init(project: config.project, selection: .init(), xcodeBuildOptions: .init(jobs: jobs)),
+        let executor = XcodeMutationExecutor(configuration: config, adapter: .init(project: config.project, selection: .init(), xcodeBuildOptions: .init(jobs: jobs, reuseSimulatorWorkers: reusableWorkers != nil)),
             selection: .init(identifiers: [], allTests: true), sandbox: root, output: root.appendingPathComponent("report"), sources: ["Rules.swift": source],
             onVerdict: { _, _ in }, onCompletion: { _, _ in }, commandRunner: fake.run, cleanupRunner: fake.run,
-            workerRegistryDirectory: root.appendingPathComponent("registry"))
+            workerRegistryDirectory: root.appendingPathComponent("registry"), reusableWorkerDirectory: reusableWorkers)
         let candidates = SwiftMutationGenerator().generate(source: source, relativePath: "Rules.swift", operators: [.boolean, .logical])
         let result = try executor.run(template: .init(deviceType: "phone", runtime: "ios", runtimeVersion: "27", runtimeBuild: "1"), candidates: candidates, historicalDurations: [:])
         let restored = try String(contentsOf: root.appendingPathComponent("Rules.swift"), encoding: .utf8)
@@ -254,6 +254,62 @@ struct XcodeExecutionTests {
         #expect(throws: MutationEngineError.self) { try campaign(persistent, workers: 1) }
         #expect(persistent.builds.count == 3)
         #expect(!persistent.simulators.snapshot().commands.contains { $0.first == "boot" })
+    }
+
+    @Test("reusable workers stay booted between runs and start each run without old host apps")
+    func reusableWorkers() throws {
+        let slots = FileManager.default.temporaryDirectory.appendingPathComponent("Reusable \(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: slots) }
+        let fake = FakeXcode()
+        let first = try campaign(fake, workers: 2, reusableWorkers: slots)
+        let afterFirst = fake.simulators.snapshot()
+        let created = afterFirst.commands.filter { ["create", "clone"].contains($0.first ?? "") }
+        #expect(created.count == 2)
+        #expect(!afterFirst.commands.contains { $0.first == "delete" })
+        let workerIDs = Set(afterFirst.devices.filter { $0.value.hasPrefix("mutest-reusable-") }.keys)
+        #expect(workerIDs.count == 2)
+        #expect(!afterFirst.commands.contains { $0.first == "shutdown" && workerIDs.contains($0[1]) })
+
+        let second = try campaign(fake, workers: 2, reusableWorkers: slots)
+        let secondCommands = Array(fake.simulators.snapshot().commands.dropFirst(afterFirst.commands.count))
+        #expect(!secondCommands.contains { ["create", "clone", "boot", "delete"].contains($0.first ?? "") })
+        #expect(Set(secondCommands.filter { $0.first == "bootstatus" }.map { $0[1] }) == workerIDs)
+        let uninstalled = secondCommands.filter { $0.first == "uninstall" }
+        #expect(Set(uninstalled.map { $0[1] }) == workerIDs)
+        #expect(uninstalled.allSatisfy { $0[2] == "example.fixture" })
+        let verdicts = { (result: XcodeMutationExecutionResult) in result.records.map { "\($0.key):\($0.value.status)" }.sorted() }
+        #expect(verdicts(first) == verdicts(second))
+    }
+
+    @Test("reusable workers are not shared by concurrent runs and are recreated when missing")
+    func reusableWorkerSlots() throws {
+        let slots = FileManager.default.temporaryDirectory.appendingPathComponent("Reusable \(UUID().uuidString)")
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("Pool \(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: slots); try? FileManager.default.removeItem(at: output) }
+        let simulators = FakeSimulators()
+        let template = XcodeSimulatorTemplate(deviceType: "phone", runtime: "ios", runtimeVersion: "27", runtimeBuild: "1")
+        func pool(_ name: String) throws -> XcodeSimulatorPool {
+            try XcodeSimulatorPool(template: template, count: 1, output: output.appendingPathComponent(name),
+                registryDirectory: output.appendingPathComponent("registry"), reusableDirectory: slots,
+                run: simulators.run, teardownRun: simulators.run)
+        }
+        let holding = try pool("one")
+        let concurrent = try pool("two")
+        #expect(holding.workers[0].simulatorID != concurrent.workers[0].simulatorID)
+        let kept = holding.workers[0].simulatorID
+        _ = holding.cleanup(); _ = concurrent.cleanup()
+        #expect(simulators.snapshot().devices[kept] != nil)
+
+        let reused = try pool("three")
+        #expect(reused.workers[0].simulatorID == kept)
+        #expect(reused.reusedWorkerIDs == [kept])
+        _ = reused.cleanup()
+        _ = try simulators.run(.init(executable: "/usr/bin/xcrun", arguments: ["simctl", "delete", kept],
+            workingDirectory: output, timeout: 1, outputFile: output.appendingPathComponent("delete.log")))
+        let replaced = try pool("four")
+        defer { _ = replaced.cleanup() }
+        #expect(replaced.workers[0].simulatorID != kept)
+        #expect(replaced.reusedWorkerIDs.isEmpty)
     }
 
     @Test("different baseline counts abort before any mutant runs and clean both workers")

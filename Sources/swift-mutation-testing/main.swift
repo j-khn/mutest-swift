@@ -27,7 +27,7 @@ enum SwiftMutationTestingCLI {
         do {
             let arguments = try parse(Array(CommandLine.arguments.dropFirst()))
             if arguments.command == "help" || arguments.flags.contains("--help") || arguments.flags.contains("-h") { print(help); return }
-            if arguments.command == "version" { print("mutest-swift 0.3.12"); return }
+            if arguments.command == "version" { print("mutest-swift 0.3.13"); return }
             if arguments.command == "validate" {
                 var configuration = try makeConfiguration(arguments)
                 _ = try applyCommitScope(arguments, to: &configuration)
@@ -92,7 +92,7 @@ enum SwiftMutationTestingCLI {
             "--destination-simulator": "--destination",
             "--workers": "--parallelism",
         ]
-        let flagOptions: Set<String> = ["--narrow-xcode-test-build", "--full-xcode-test-build", "--xcode-build-timing-summary", "--no-resume", "--no-cache", "--no-suppressions", "--require-suppression-reason", "--fail-on-new-survivors", "--skip-package-resolution", "--help", "-h"]
+        let flagOptions: Set<String> = ["--narrow-xcode-test-build", "--full-xcode-test-build", "--xcode-build-timing-summary", "--reuse-simulator-workers", "--no-resume", "--no-cache", "--no-suppressions", "--require-suppression-reason", "--fail-on-new-survivors", "--skip-package-resolution", "--help", "-h"]
         var index = 1
         while index < arguments.count {
             let option = arguments[index]
@@ -340,11 +340,12 @@ enum SwiftMutationTestingCLI {
         }
         let narrow: Bool? = forceNarrow ? true : (forceFull ? false : nil)
         let timing = arguments.flags.contains("--xcode-build-timing-summary")
+        let reuseWorkers = arguments.flags.contains("--reuse-simulator-workers")
         let coverage = arguments.first("--xcode-code-coverage")
         if let coverage, coverage != "on" && coverage != "off" {
             throw CLIError.usage("--xcode-code-coverage must be on or off.")
         }
-        if projectKind == .swiftPackage && (jobs != nil || cache != nil || plan != nil || narrow != nil || timing || coverage != nil) {
+        if projectKind == .swiftPackage && (jobs != nil || cache != nil || plan != nil || narrow != nil || timing || coverage != nil || reuseWorkers) {
             throw CLIError.usage("Xcode build options require an Xcode project or workspace.")
         }
         if cache?.isEmpty == true { throw CLIError.usage("--xcode-build-cache-dir requires a directory path.") }
@@ -360,7 +361,8 @@ enum SwiftMutationTestingCLI {
             narrowTestBuild: narrow,
             testPlan: plan,
             buildTimingSummary: timing,
-            codeCoverage: coverage.map { $0 == "on" }
+            codeCoverage: coverage.map { $0 == "on" },
+            reuseSimulatorWorkers: reuseWorkers
         )
         try options.validate(for: projectKind)
         return options
@@ -403,7 +405,7 @@ enum SwiftMutationTestingCLI {
     }
 
     static let help = """
-    mutest-swift 0.3.12
+    mutest-swift 0.3.13
 
     Usage:
       swift-mutation-testing run [options]
@@ -430,6 +432,7 @@ enum SwiftMutationTestingCLI {
       --full-xcode-test-build       Build the full scheme, even when tests are selected
       --xcode-code-coverage on|off  Override the scheme’s build coverage setting
       --xcode-build-timing-summary  Include Xcode build timing summaries in build logs
+      --reuse-simulator-workers     Keep worker simulators booted between runs and reuse them
       --cloned-source-packages-dir PATH  Use an existing Xcode SourcePackages directory
       --package-cache-path PATH     Use an existing Xcode Swift package cache
       --skip-package-resolution     Skip the resolution step and enforce resolved package versions in Xcode

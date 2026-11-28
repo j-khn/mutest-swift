@@ -444,9 +444,14 @@ public struct MutationEngine: Sendable {
         if let plan = xcodeBuildOptions.testPlan { verdictBuildArguments.append("mutest:test-plan=" + plan) }
         if let coverage = xcodeBuildOptions.codeCoverage { verdictBuildArguments.append("mutest:code-coverage=" + String(coverage)) }
         if narrowXcodeBuild { verdictBuildArguments.append("mutest:narrow-test-build") }
-        let inputDigest = try digestInputs(root: root, files: sourceFiles, configuration: digestConfiguration,
-            xcodebuildArguments: verdictBuildArguments, xcodePackageOptions: xcodePackageOptions, excluding: [output, journalDirectory],
-            runtimeFingerprint: simulatorTemplate?.fingerprint ?? "", additionalFiles: dependencyInputs)
+        // The digest only keys the verdict journal. Without the cache nothing reads or
+        // writes it, so skip hashing every project input.
+        let inputDigest = configuration.cache.enabled
+            ? try digestInputs(root: root, files: sourceFiles, configuration: digestConfiguration,
+                xcodebuildArguments: verdictBuildArguments, xcodePackageOptions: xcodePackageOptions, excluding: [output, journalDirectory],
+                runtimeFingerprint: simulatorTemplate?.fingerprint ?? "", additionalFiles: dependencyInputs)
+            : "uncached"
+        if !configuration.cache.enabled { mutationLog("Verdict cache disabled; skipping project input hashing.") }
         timings.inputHashSeconds = Date().timeIntervalSince(inputHashStarted)
         let journal = journalDirectory.appendingPathComponent("journal.jsonl")
         let cached = configuration.cache.enabled ? loadJournal(at: journal) : []

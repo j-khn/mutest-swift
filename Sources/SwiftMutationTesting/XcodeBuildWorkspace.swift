@@ -14,15 +14,20 @@ public struct XcodeBuildOptions: Sendable {
     public var testPlan: String?
     public var buildTimingSummary: Bool
     public var codeCoverage: Bool?
+    /// Keep worker simulators booted between runs and reuse them, instead of
+    /// creating and deleting fresh devices for every campaign.
+    public var reuseSimulatorWorkers: Bool
 
     public init(jobs: Int? = nil, cacheDirectory: URL? = nil, narrowTestBuild: Bool? = nil,
-                testPlan: String? = nil, buildTimingSummary: Bool = false, codeCoverage: Bool? = nil) {
+                testPlan: String? = nil, buildTimingSummary: Bool = false, codeCoverage: Bool? = nil,
+                reuseSimulatorWorkers: Bool = false) {
         self.jobs = jobs
         self.cacheDirectory = cacheDirectory
         self.narrowTestBuild = narrowTestBuild
         self.testPlan = testPlan
         self.buildTimingSummary = buildTimingSummary
         self.codeCoverage = codeCoverage
+        self.reuseSimulatorWorkers = reuseSimulatorWorkers
     }
 
     public func validate(for kind: ProjectKind) throws {
@@ -30,7 +35,7 @@ public struct XcodeBuildOptions: Sendable {
         if let testPlan, testPlan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ContractError.invalidConfiguration("Xcode test plan must be a non-empty name.")
         }
-        if kind == .swiftPackage && (jobs != nil || cacheDirectory != nil || narrowTestBuild != nil || testPlan != nil || buildTimingSummary || codeCoverage != nil) {
+        if kind == .swiftPackage && (jobs != nil || cacheDirectory != nil || narrowTestBuild != nil || testPlan != nil || buildTimingSummary || codeCoverage != nil || reuseSimulatorWorkers) {
             throw ContractError.invalidConfiguration("Xcode build options require an Xcode project or workspace.")
         }
     }

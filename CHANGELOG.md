@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.13 — 2026-11-28
+
+- Add `--reuse-simulator-workers` to keep worker simulators booted between runs. A newly created simulator made each Xcode test command start 10 to 65 seconds slower than a settled one. Reused simulators have the previous run's test host apps removed before the baseline.
+- Skip hashing every project input when `--no-cache` disables the verdict journal, which is the only user of that hash.
+
 ## v0.3.12 — 2026-11-28
 
 - Keep compiled Xcode products after a failed or interrupted run instead of starting the next run cold. Changed source files are replaced and given a new modification time, so Xcode recompiles them. A second incomplete run in a row starts clean.

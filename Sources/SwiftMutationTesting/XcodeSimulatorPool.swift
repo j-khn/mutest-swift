@@ -151,8 +151,14 @@ final class XcodeSimulatorPool: @unchecked Sendable {
     private var lockFD: Int32
     private var closed = false
     private let bootTimeout: TimeInterval
+    /// Reusable devices: one locked slot per worker, kept booted after the campaign.
+    private var reusableSlots: [ReusableSlot] = []
+    private var alreadyBooted: Set<String> = []
+    var reusesDevices: Bool { !reusableSlots.isEmpty }
+    private(set) var reusedWorkerIDs: Set<String> = []
 
     init(template: XcodeSimulatorTemplate, count: Int, output: URL, registryDirectory: URL? = nil, bootTimeout: TimeInterval = 300, deferBoot: Bool = false,
+         reusableDirectory: URL? = nil,
          run: @escaping XcodeCommandRunner = { try ProcessRunner().run($0) },
          teardownRun: @escaping XcodeCommandRunner = { try ProcessRunner(ignoresCancellation: true).run($0) }) throws {
         let manager = FileManager.default
@@ -174,9 +180,19 @@ final class XcodeSimulatorPool: @unchecked Sendable {
         }
         var ownership = Ownership(runID: runID, devices: [])
         var workers: [XcodeSimulatorWorker] = []
+        var slots: [ReusableSlot] = []
         let startedAt = Date()
         do {
             let workerCount = max(1, count)
+            if let reusableDirectory {
+                // Reusable devices are not listed in the run's ownership manifest, so stale-run
+                // recovery and campaign cleanup never delete them.
+                try Self.persist(ownership, in: directory)
+                slots = try Self.acquireReusableSlots(template: template, count: workerCount, root: reusableDirectory, logs: logs, run: run)
+                for (index, slot) in slots.enumerated() {
+                    workers.append(.init(number: index + 1, simulatorID: slot.id, directory: artifactDirectory.appendingPathComponent("worker-\(index + 1)")))
+                }
+            } else {
             let names = (1...workerCount).map { "mutest-\(runID)-worker-\($0)" }
             ownership.devices = names.map { OwnedDevice(name: $0) }
             // Persist every owned name before starting parallel creation. If the
@@ -216,6 +232,7 @@ final class XcodeSimulatorPool: @unchecked Sendable {
                 let number = index + 1
                 workers.append(.init(number: number, simulatorID: id, directory: artifactDirectory.appendingPathComponent("worker-\(number)")))
             }
+            }
         } catch {
             _ = try? Self.removeOwned(ownership, directory: directory, logs: logs, run: teardownRun)
             _ = flock(fd, LOCK_UN); _ = close(fd)
@@ -225,6 +242,14 @@ final class XcodeSimulatorPool: @unchecked Sendable {
         self.artifactDirectory = artifactDirectory
         self.ownership = ownership; self.workers = workers; self.available = workers
         self.lockFD = fd; self.creationSeconds = Date().timeIntervalSince(startedAt); self.bootTimeout = bootTimeout
+        self.reusableSlots = slots
+        self.alreadyBooted = Set(slots.filter { $0.state == "Booted" }.map(\.id))
+        self.reusedWorkerIDs = Set(slots.filter(\.reused).map(\.id))
+        for slot in slots {
+            mutationLog(slot.reused
+                ? "Reusing Xcode worker simulator \(slot.id) (\(slot.state.lowercased()))."
+                : "Created reusable Xcode worker simulator \(slot.id); later runs on this machine reuse it.")
+        }
         // Boot each worker alongside the others, matching the execution
         // concurrency. This overlaps simulator readiness with builds and avoids
         // serial startup becoming a fixed cost before mutation tests can begin.
@@ -245,6 +270,7 @@ final class XcodeSimulatorPool: @unchecked Sendable {
                     mutationLog("Xcode worker \(worker.number) ready: \(worker.simulatorID)")
                 } catch {
                     self.bootLock.lock(); self.bootErrors.append(error); self.bootLock.unlock()
+                    self.forgetReusable(worker)
                 }
             }
         }
@@ -252,6 +278,95 @@ final class XcodeSimulatorPool: @unchecked Sendable {
 
     deinit {
         if lockFD >= 0 { _ = flock(lockFD, LOCK_UN); _ = close(lockFD) }
+        if !closed { for slot in reusableSlots { _ = flock(slot.fd, LOCK_UN); _ = close(slot.fd) } }
+    }
+
+    /// Removes the selected host apps, and with them their data, from a reused device so
+    /// each campaign starts from the same app state as a new simulator.
+    func removeHostApps(_ worker: XcodeSimulatorWorker, hostBundleIDs: [String]) throws {
+        for host in hostBundleIDs {
+            _ = try Self.execute(["terminate", worker.simulatorID, host], logs: logs, timeout: 15, run: teardownRun)
+            let result = try Self.execute(["uninstall", worker.simulatorID, host], logs: logs, timeout: 60, run: teardownRun)
+            guard !result.timedOut, result.exitCode == 0 else {
+                throw MutationEngineError.invalidProject("Could not remove \(host) from reused Xcode worker \(worker.number). Log: \(result.outputFile.path)")
+            }
+        }
+    }
+
+    private func forgetReusable(_ worker: XcodeSimulatorWorker) {
+        guard let slot = reusableSlots.first(where: { $0.id == worker.simulatorID }) else { return }
+        try? FileManager.default.removeItem(at: slot.record)
+        _ = try? Self.execute(["shutdown", slot.id], logs: logs, timeout: 15, run: teardownRun)
+        _ = try? Self.execute(["delete", slot.id], logs: logs, timeout: 15, run: teardownRun)
+    }
+
+    static let maximumReusableSlots = 16
+
+    static func reusableRegistryDirectory() -> URL {
+        persistentRegistryDirectory().deletingLastPathComponent().appendingPathComponent("reusable-workers")
+    }
+
+    private struct ReusableRecord: Codable { var id: String }
+    private struct ReusableSlot { var id: String; var fd: Int32; var state: String; var reused: Bool; var record: URL }
+
+    private static func acquireReusableSlots(template: XcodeSimulatorTemplate, count: Int, root: URL, logs: URL,
+                                             run: XcodeCommandRunner) throws -> [ReusableSlot] {
+        // Slots depend on the device model and runtime, not on whether the destination
+        // device happened to be booted, so every run with the same model shares them.
+        let model = "\(template.deviceType)|\(template.runtime)|\(template.runtimeVersion)|\(template.runtimeBuild)"
+        let key = String(SHA256Digest.hash(model).prefix(16))
+        let directory = root.appendingPathComponent(key, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let listing = try execute(["list", "devices", "-j"], logs: logs, timeout: 30, run: run)
+        guard listing.exitCode == 0, !listing.timedOut, let data = listing.output.data(using: .utf8),
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let devices = json["devices"] as? [String: [[String: Any]]] else {
+            throw MutationEngineError.invalidProject("Cannot list simulators to reuse workers: \(listing.outputFile.path)")
+        }
+        var states: [String: String] = [:]
+        for list in devices.values {
+            for device in list where device["isAvailable"] as? Bool != false {
+                if let id = device["udid"] as? String { states[id] = device["state"] as? String ?? "Shutdown" }
+            }
+        }
+        var acquired: [ReusableSlot] = []
+        do {
+            for number in 1...maximumReusableSlots where acquired.count < count {
+                let fd = open(directory.appendingPathComponent("slot-\(number).lock").path, O_CREAT | O_RDWR | O_CLOEXEC, mode_t(0o600))
+                guard fd >= 0 else { continue }
+                guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { _ = close(fd); continue } // Another run is using it.
+                let record = directory.appendingPathComponent("slot-\(number).json")
+                if let saved = try? JSONDecoder().decode(ReusableRecord.self, from: Data(contentsOf: record)),
+                   let state = states[saved.id], state == "Booted" || state == "Shutdown" {
+                    acquired.append(.init(id: saved.id, fd: fd, state: state, reused: true, record: record))
+                    continue
+                }
+                if let saved = try? JSONDecoder().decode(ReusableRecord.self, from: Data(contentsOf: record)), states[saved.id] != nil {
+                    // A device in a transitional state is not safe to reuse; replace it.
+                    _ = try? execute(["shutdown", saved.id], logs: logs, timeout: 15, run: run)
+                    _ = try? execute(["delete", saved.id], logs: logs, timeout: 15, run: run)
+                }
+                let name = "mutest-reusable-\(key)-slot-\(number)"
+                let arguments = template.cloneSourceID.map { ["clone", $0, name] } ?? ["create", name, template.deviceType, template.runtime]
+                let result: CommandResult
+                do { result = try execute(arguments, logs: logs, timeout: 60, run: run) } catch { _ = close(fd); throw error }
+                let id = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard result.exitCode == 0, !result.timedOut, UUID(uuidString: id) != nil else {
+                    _ = close(fd)
+                    throw MutationEngineError.invalidProject("Could not create reusable Xcode worker \(number). See \(result.outputFile.path)")
+                }
+                do { try JSONEncoder().encode(ReusableRecord(id: id)).write(to: record, options: .atomic) } catch { _ = close(fd); throw error }
+                acquired.append(.init(id: id, fd: fd, state: "Shutdown", reused: false, record: record))
+            }
+        } catch {
+            for slot in acquired { _ = close(slot.fd) }
+            throw error
+        }
+        guard acquired.count == count else {
+            for slot in acquired { _ = close(slot.fd) }
+            throw MutationEngineError.invalidProject("All \(maximumReusableSlots) reusable simulator slots are in use by other runs.")
+        }
+        return acquired
     }
 
     func waitUntilReady() throws -> TimeInterval {
@@ -296,6 +411,7 @@ final class XcodeSimulatorPool: @unchecked Sendable {
         closed = true
         bootQueue.waitUntilAllOperationsAreFinished()
         defer { _ = flock(lockFD, LOCK_UN); _ = close(lockFD); lockFD = -1 }
+        defer { for slot in reusableSlots { _ = flock(slot.fd, LOCK_UN); _ = close(slot.fd) } }
         do {
             let failures = try Self.removeOwned(ownership, directory: directory, logs: logs, run: teardownRun)
             if failures.isEmpty, FileManager.default.fileExists(atPath: artifactDirectory.path) { try FileManager.default.removeItem(at: artifactDirectory) }
@@ -312,10 +428,13 @@ final class XcodeSimulatorPool: @unchecked Sendable {
     }
 
     private func boot(_ worker: XcodeSimulatorWorker) throws {
+        bootLock.lock(); let booted = alreadyBooted.remove(worker.simulatorID) != nil; bootLock.unlock()
+        if !booted {
         mutationLog("Starting Xcode worker \(worker.number) simulator boot: \(worker.simulatorID).")
         let boot = try Self.execute(["boot", worker.simulatorID], logs: logs, timeout: min(60, bootTimeout), run: run)
         guard !boot.timedOut, boot.exitCode == 0 else {
             throw MutationEngineError.invalidProject("Worker \(worker.number) could not start booting (timed out: \(boot.timedOut)). Simulator log: \(boot.outputFile.path)\(Self.logExcerpt(boot.output))")
+        }
         }
         mutationLog("Waiting up to \(Int(bootTimeout))s for Xcode worker \(worker.number) to finish booting.")
         let ready = try Self.execute(["bootstatus", worker.simulatorID, "-b"], logs: logs, timeout: bootTimeout, run: run)

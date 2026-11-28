@@ -88,6 +88,7 @@ For an Xcode project or workspace, the tool asks which scheme, test scope, and s
 | `--full-xcode-test-build` | Optional | Builds the full scheme even when selecting specific tests. |
 | `--xcode-code-coverage on\|off` | Uses the scheme setting by default | Overrides Xcode coverage instrumentation. Mutest still tracks mutant activation. |
 | `--xcode-build-timing-summary` | Optional | Includes Xcode's task timing summary in build logs. |
+| `--reuse-simulator-workers` | Optional; dedicated CI machines | Keeps worker simulators booted between runs and reuses them. |
 | `--cloned-source-packages-dir PATH` | Existing Xcode `SourcePackages` directory | Reuses package checkouts from that directory. |
 | `--package-cache-path PATH` | Existing Xcode package cache directory | Reuses downloaded package and binary artifacts. |
 | `--skip-package-resolution` | Flag; Xcode projects only | Skips dependency resolution and disables automatic fetching during Xcode project builds. Requires `--cloned-source-packages-dir`. |
@@ -228,6 +229,18 @@ such as a changed scheme or toolchain. Runs that select different test targets
 share one entry. To reclaim disk space, remove the dedicated cache directory
 while no runs are using it.
 
+By default every run creates its worker simulators and deletes them at the
+end. A newly created simulator is slow for its first minutes: Xcode can need a
+minute to start the first test run and 10 to 30 seconds for later ones, even
+when the tests themselves take milliseconds. On a dedicated CI Mac, pass
+`--reuse-simulator-workers` to keep the workers booted after the run and reuse
+them in the next run with the same device model and runtime. Before the
+baseline, mutest-swift removes the previous run's test host apps, and their
+data, from a reused simulator. Concurrent runs use separate simulators. The
+first run on each machine still creates the simulators. Each kept simulator
+uses memory while idle; delete the devices named `mutest-reusable-*` to reclaim
+it.
+
 When you select specific tests or test targets, mutest-swift narrows the
 shared scheme and test plan in its isolated copy. Xcode builds the selected
 targets and their required hosts and dependencies. If the scheme cannot be
@@ -305,7 +318,7 @@ Mutation types include changing comparisons, Boolean values, logical and arithme
 ## What affects run time and cache reuse?
 
 - Xcode simulator runs can use up to `--workers` workers (default: `2`). Swift package runs use parallel workers with Swift Testing; packages that use XCTest run serially.
-- Xcode chooses its build job count unless you pass `--xcode-build-jobs`. Simulator workers start after the original build completes, reducing competition for build resources. Mutant tests can run in parallel after startup.
+- Xcode chooses its build job count unless you pass `--xcode-build-jobs`. New simulator workers start after the original build completes, reducing competition for build resources; reused workers are already booted. Mutant tests can run in parallel after startup.
 - If an Xcode build fails only because build rules time out, mutest-swift retries up to twice with the same build settings and DerivedData folder. The retry reuses finished work and plugin caches from the earlier attempt. The retry does not lower the job count, because that does not lengthen a rule's own time limit and would slow the compile that follows. Other build errors and the outer `--build-timeout` are not retried.
 - A source folder can contain hundreds of mutants. Xcode starts a test command for each one, so a 365-mutant run with one worker can take over an hour even if the selected tests take only seconds inside the simulator. The CLI shows the file and mutant counts and a time guide before mutant runs. For a quick local check, pass one or more specific files with `--mutation-source`; the selected tests stay the same.
 - Before running mutants, Xcode tests must pass on the original code and on the compiled schema with all mutants inactive. If the inactive schema fails, the tool retries it, checks the original tests again, and identifies a smaller incompatible group only when the original tests stay stable. It stops without a score rather than reporting false kills.

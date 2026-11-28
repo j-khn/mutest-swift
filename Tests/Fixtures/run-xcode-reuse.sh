@@ -61,7 +61,7 @@ for pass in cold warm; do
         --destination-simulator "platform=iOS Simulator,id=$device" \
         --source "$source_path" --test-name testMutestBuildReuseXCTest \
         --test-name mutestBuildReuseSwiftTest --operators boolean,removeSideEffects \
-        --xcode-build-timing-summary \
+        --xcode-build-timing-summary --reuse-simulator-workers \
         --xcode-build-cache-dir "$artifacts/../compiled-cache" \
         --xcodebuild-arg CODE_SIGNING_ALLOWED=NO --workers 1 --no-cache \
         --build-timeout 600 --baseline-timeout 180 --mutant-timeout 120 \
@@ -93,4 +93,20 @@ for name in ("cold", "warm"):
     verdicts.append({m["id"]: m["status"] for m in mutants})
 assert verdicts[0] == verdicts[1], verdicts
 assert "Compiled Xcode build cache available:" in (root / "warm.log").read_text()
+import re
+assert "Created reusable Xcode worker simulator" in (root / "cold.log").read_text()
+assert "Reusing Xcode worker simulator" in (root / "warm.log").read_text()
+assert re.search(r"Reusing Xcode worker simulator \S+ \(booted\)", (root / "warm.log").read_text())
+for name in ("cold", "warm"):
+    starts = [float(m) for log in (root / name / "logs").glob("*.log")
+              for m in re.findall(r"([0-9.]+) elapsed -- Testing started completed", log.read_text())]
+    print(f"{name}: {len(starts)} Xcode test commands, start overhead {sum(starts):.1f}s total, max {max(starts):.1f}s")
 PY
+# The reusable workers outlive the campaign by design; remove them from this runner.
+xcrun simctl list devices -j | python3 -c '
+import json, sys
+for runtime in json.load(sys.stdin)["devices"].values():
+    for device in runtime:
+        if device["name"].startswith("mutest-reusable-"):
+            print(device["udid"])
+' | while read -r id; do xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id"; done
