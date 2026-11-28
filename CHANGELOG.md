@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.12 — unreleased
+## v0.3.12 — 2026-11-28
 
 - Keep compiled Xcode products after a failed or interrupted run instead of starting the next run cold. Changed source files are replaced and given a new modification time, so Xcode recompiles them. A second incomplete run in a row starts clean.
 - Replace files in the compiled build cache atomically, so an interrupted copy cannot leave new contents with an old modification time.
