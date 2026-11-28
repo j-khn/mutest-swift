@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.11 — 2026-11-28
+
+- Start simulator workers after the original Xcode build, reducing competition for resources during build plugins.
+
 ## v0.3.10 — 2026-11-28
 
 - Reuse the original Xcode build workspace for isolated mutants to avoid another cold build, while keeping source-relative fixtures stable during their tests.

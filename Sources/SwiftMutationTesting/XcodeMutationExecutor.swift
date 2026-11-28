@@ -110,7 +110,7 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         let workspace = try buildWorkspace ?? XcodeBuildWorkspace()
         defer { if buildWorkspace == nil { workspace.cleanup() } }
         let pool = try XcodeSimulatorPool(template: template, count: workerCount, output: output,
-            registryDirectory: workerRegistryDirectory ?? XcodeSimulatorPool.persistentRegistryDirectory(), deferBoot: false, run: commandRunner, teardownRun: cleanupRunner)
+            registryDirectory: workerRegistryDirectory ?? XcodeSimulatorPool.persistentRegistryDirectory(), deferBoot: true, run: commandRunner, teardownRun: cleanupRunner)
         var cleaned = false
         // Xcode may finish writing result attachments after an attempt returns.
         // Sweep this campaign's bundles again after worker teardown to catch late files.
@@ -127,7 +127,7 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         var timings = MutationTimings()
         let builderData = workspace.derivedData
         let jobs = adapter.xcodeBuildOptions.jobs.map(String.init) ?? "automatic"
-        mutationLog("Building original test products while simulators start. Xcode build jobs: \(jobs).")
+        mutationLog("Building original test products before starting simulator workers. Xcode build jobs: \(jobs).")
         try XcodeTestArtifacts.removeGeneratedManifests(derivedData: builderData)
         // Always establish a baseline from the caller's original sources. An inactive
         // schema can compile yet change timing or behavior, so it is not a valid baseline.
@@ -136,7 +136,7 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         guard !original.timedOut, original.exitCode == 0 else {
             throw MutationEngineError.baselineBuildFailed(log: original.outputFile, timedOut: original.timedOut)
         }
-        mutationLog("Original test products built. Waiting for simulator workers…")
+        mutationLog("Original test products built. Starting simulator workers…")
         let simulatorSetupSeconds = try pool.waitUntilReady()
         timings.baselineSeconds += try prepareAndValidateWorkers(pool: pool, derivedData: builderData)
         if pool.workers.contains(where: { $0.artifacts?.canStopEarlyAfterActivatedFailure != true }) {
