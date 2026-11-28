@@ -17,10 +17,13 @@ public struct XcodeBuildOptions: Sendable {
     /// Keep worker simulators booted between runs and reuse them, instead of
     /// creating and deleting fresh devices for every campaign.
     public var reuseSimulatorWorkers: Bool
+    /// Run every schema mutant even when the inactive schema run shows that no selected
+    /// test reaches its site. By default such mutants are scored without a test run.
+    public var runUnreachedMutants: Bool
 
     public init(jobs: Int? = nil, cacheDirectory: URL? = nil, narrowTestBuild: Bool? = nil,
                 testPlan: String? = nil, buildTimingSummary: Bool = false, codeCoverage: Bool? = nil,
-                reuseSimulatorWorkers: Bool = false) {
+                reuseSimulatorWorkers: Bool = false, runUnreachedMutants: Bool = false) {
         self.jobs = jobs
         self.cacheDirectory = cacheDirectory
         self.narrowTestBuild = narrowTestBuild
@@ -28,6 +31,7 @@ public struct XcodeBuildOptions: Sendable {
         self.buildTimingSummary = buildTimingSummary
         self.codeCoverage = codeCoverage
         self.reuseSimulatorWorkers = reuseSimulatorWorkers
+        self.runUnreachedMutants = runUnreachedMutants
     }
 
     public func validate(for kind: ProjectKind) throws {
@@ -35,7 +39,7 @@ public struct XcodeBuildOptions: Sendable {
         if let testPlan, testPlan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ContractError.invalidConfiguration("Xcode test plan must be a non-empty name.")
         }
-        if kind == .swiftPackage && (jobs != nil || cacheDirectory != nil || narrowTestBuild != nil || testPlan != nil || buildTimingSummary || codeCoverage != nil || reuseSimulatorWorkers) {
+        if kind == .swiftPackage && (jobs != nil || cacheDirectory != nil || narrowTestBuild != nil || testPlan != nil || buildTimingSummary || codeCoverage != nil || reuseSimulatorWorkers || runUnreachedMutants) {
             throw ContractError.invalidConfiguration("Xcode build options require an Xcode project or workspace.")
         }
     }

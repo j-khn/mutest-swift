@@ -250,7 +250,8 @@ final class XcodeMutationExecutor: @unchecked Sendable {
                 let snapshotsStarted = Date()
                 try snapshotWorkers(pool: pool, derivedData: builderData)
                 timings.sandboxCopySeconds += Date().timeIntervalSince(snapshotsStarted)
-                do { try validateInactiveSchema(pool: pool) }
+                var reached = Set<String>()
+                do { reached = try validateInactiveSchema(pool: pool) }
                 catch let failure as InactiveSchemaFailure {
                     // A one-off test failure is an unstable baseline, not evidence that
                     // a particular mutation is unsafe. Retry once before bisection.
@@ -262,13 +263,14 @@ final class XcodeMutationExecutor: @unchecked Sendable {
                     }
                     throw MutationEngineError.invalidProject("Inactive schema baseline was unstable: one run failed and the retry passed. No mutation score was produced. First failure: \(failure.log.path)")
                 }
-                if !diagnosingInactive { try executeBatch(sorted(batch), pool: pool) }
+                if !diagnosingInactive { try executeBatch(sorted(try runnable(batch, reached: reached)), pool: pool) }
         }
         if let initialBuild, !initialBuild.timedOut, initialBuild.exitCode == 0 {
             let snapshotsStarted = Date()
             try snapshotWorkers(pool: pool, derivedData: builderData)
             timings.sandboxCopySeconds += Date().timeIntervalSince(snapshotsStarted)
-            do { try validateInactiveSchema(pool: pool) }
+            var reached = Set<String>()
+            do { reached = try validateInactiveSchema(pool: pool) }
             catch let failure as InactiveSchemaFailure {
                 do { try validateInactiveSchema(pool: pool) }
                 catch let repeated as InactiveSchemaFailure {
@@ -278,7 +280,7 @@ final class XcodeMutationExecutor: @unchecked Sendable {
                 }
                 throw MutationEngineError.invalidProject("Inactive schema baseline was unstable: one run failed and the retry passed. No mutation score was produced. First failure: \(failure.log.path)")
             }
-            try executeBatch(sorted(schemaCandidates), pool: pool)
+            try executeBatch(sorted(try runnable(schemaCandidates, reached: reached)), pool: pool)
         } else if let initialBuild {
             try narrowed(sorted(schemaCandidates), afterFailure: .init(output: initialBuild.output, log: initialBuild.outputFile, timedOut: initialBuild.timedOut))
         }
@@ -420,22 +422,69 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         for worker in pool.workers { try snapshot(worker: worker, derivedData: derivedData) }
     }
 
-    private func validateInactiveSchema(pool: XcodeSimulatorPool) throws {
+    /// Runs the inactive schema on every worker at once and returns the mutant sites the
+    /// selected tests reached.
+    @discardableResult
+    private func validateInactiveSchema(pool: XcodeSimulatorPool) throws -> Set<String> {
         guard let expected = state.snapshot().baselineCounts.first else {
             throw MutationEngineError.invalidProject("Missing original-source baseline test count.")
         }
+        let collected = InactiveRunResults()
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = pool.workers.count
         for worker in pool.workers {
-            let result = try runTests(worker: worker, mutantID: nil,
-                timeout: TimeInterval(configuration.timeouts.baselineSeconds),
-                label: "inactive-schema-worker-\(worker.number)-\(UUID().uuidString)")
-            guard !result.timedOut, result.exitCode == 0 else {
-                throw InactiveSchemaFailure(log: result.outputFile)
+            queue.addOperation { [self] in
+                do {
+                    if ProcessRunner.cancellationRequested { throw ProcessRunnerError.cancelled }
+                    let result = try runTests(worker: worker, mutantID: nil,
+                        timeout: TimeInterval(configuration.timeouts.baselineSeconds),
+                        label: "inactive-schema-worker-\(worker.number)-\(UUID().uuidString)", recordReach: true)
+                    let reached = Self.reachedMutants(in: result.output)
+                    collected.add(.init(log: result.outputFile, timedOut: result.timedOut, exitCode: result.exitCode,
+                                        count: TestExecutionCount.parse(result.output), reached: reached))
+                } catch {
+                    collected.add(error)
+                }
             }
-            guard let count = TestExecutionCount.parse(result.output), count == expected else {
-                throw InactiveSchemaFailure(log: result.outputFile)
-            }
-            state.validationRun(count)
         }
+        queue.waitUntilAllOperationsAreFinished()
+        let (results, errors) = collected.snapshot()
+        if let error = errors.first { throw error }
+        for result in results {
+            guard !result.timedOut, result.exitCode == 0, result.count == expected else {
+                throw InactiveSchemaFailure(log: result.log)
+            }
+        }
+        for result in results { state.validationRun(result.count ?? 0) }
+        return results.reduce(into: Set<String>()) { $0.formUnion($1.reached) }
+    }
+
+    static func reachedMutants(in output: String) -> Set<String> {
+        var reached = Set<String>()
+        var remaining = output[...]
+        while let range = remaining.range(of: "SWIFT_MUTATION_REACHED:") {
+            let id = remaining[range.upperBound...].prefix { $0.isLetter || $0.isNumber }
+            if !id.isEmpty { reached.insert(String(id)) }
+            remaining = remaining[range.upperBound...]
+        }
+        return reached
+    }
+
+    /// Scores schema mutants that no selected test reached and returns the rest to run.
+    private func runnable(_ batch: [MutationCandidate], reached: Set<String>) throws -> [MutationCandidate] {
+        guard !adapter.xcodeBuildOptions.runUnreachedMutants else { return batch }
+        let unreached = batch.filter { !reached.contains($0.id) }
+        guard !unreached.isEmpty else { return batch }
+        mutationLog("\(unreached.count) of \(batch.count) schema mutants are not reached by the selected tests; scoring them as no coverage without a separate test run.")
+        for candidate in unreached {
+            var record = candidate.record
+            record.status = .noCoverage
+            record.activated = false
+            record.durationSeconds = 0
+            record.message = "No selected test reached this mutation in the inactive schema run, so no separate test run was needed."
+            try finish(candidate, record: record, warnings: [])
+        }
+        return batch.filter { reached.contains($0.id) }
     }
 
     private func executeBatch(_ candidates: [MutationCandidate], pool: XcodeSimulatorPool) throws {
@@ -574,9 +623,10 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         return (record, warnings)
     }
 
-    private func runTests(worker: XcodeSimulatorWorker, mutantID: String?, source: String? = nil, timeout: TimeInterval, label: String) throws -> CommandResult {
+    private func runTests(worker: XcodeSimulatorWorker, mutantID: String?, source: String? = nil, timeout: TimeInterval, label: String,
+                          recordReach: Bool = false) throws -> CommandResult {
         guard let artifacts = worker.artifacts else { throw MutationEngineError.invalidProject("Worker has no test products.") }
-        let environment = mutantID.map { ["SWIFT_MUTATION_ID": $0] } ?? [:]
+        let environment = mutantID.map { ["SWIFT_MUTATION_ID": $0] } ?? (recordReach ? ["SWIFT_MUTATION_RECORD_REACH": "1"] : [:])
         let manifest = try artifacts.invocationManifest(environment: environment)
         defer { try? FileManager.default.removeItem(at: manifest) }
         // Baseline counts come from the test output, so only mutant runs need an xcresult
@@ -640,4 +690,14 @@ final class XcodeMutationExecutor: @unchecked Sendable {
         }
     }
     private func log(_ label: String) -> URL { output.appendingPathComponent("logs/\(label).log") }
+}
+
+private final class InactiveRunResults: @unchecked Sendable {
+    struct Run { var log: URL; var timedOut: Bool; var exitCode: Int32; var count: Int?; var reached: Set<String> }
+    private let lock = NSLock()
+    private var runs: [Run] = []
+    private var errors: [any Error] = []
+    func add(_ run: Run) { lock.lock(); runs.append(run); lock.unlock() }
+    func add(_ error: any Error) { lock.lock(); errors.append(error); lock.unlock() }
+    func snapshot() -> ([Run], [any Error]) { lock.lock(); defer { lock.unlock() }; return (runs, errors) }
 }

@@ -89,6 +89,7 @@ For an Xcode project or workspace, the tool asks which scheme, test scope, and s
 | `--xcode-code-coverage on\|off` | Uses the scheme setting by default | Overrides Xcode coverage instrumentation. Mutest still tracks mutant activation. |
 | `--xcode-build-timing-summary` | Optional | Includes Xcode's task timing summary in build logs. |
 | `--reuse-simulator-workers` | Optional; dedicated CI machines | Keeps worker simulators booted between runs and reuses them. |
+| `--run-unreached-mutants` | Optional | Runs schema mutants even when no selected test reached their code in the inactive schema run. |
 | `--cloned-source-packages-dir PATH` | Existing Xcode `SourcePackages` directory | Reuses package checkouts from that directory. |
 | `--package-cache-path PATH` | Existing Xcode package cache directory | Reuses downloaded package and binary artifacts. |
 | `--skip-package-resolution` | Flag; Xcode projects only | Skips dependency resolution and disables automatic fetching during Xcode project builds. Requires `--cloned-source-packages-dir`. |
@@ -228,6 +229,15 @@ and linters faster. The cache uses separate entries for different build inputs
 such as a changed scheme or toolchain. Runs that select different test targets
 share one entry. To reclaim disk space, remove the dedicated cache directory
 while no runs are using it.
+
+Before any mutant runs, the selected tests run once against the compiled
+schema with every mutant inactive. That run also records which mutated
+sites the tests reach. A mutant whose site was not reached is scored as no
+coverage without its own test run: until the tests reach that site, the
+mutated program behaves exactly like the original, so the same tests cannot
+activate it. Mutants that need a separate build still run. Pass
+`--run-unreached-mutants` to run every mutant anyway, for example when tests
+are not deterministic. The inactive schema runs on all workers at once.
 
 By default every run creates its worker simulators and deletes them at the
 end. A newly created simulator is slow for its first minutes: Xcode can need a

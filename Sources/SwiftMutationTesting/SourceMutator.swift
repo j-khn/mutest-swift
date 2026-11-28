@@ -154,18 +154,28 @@ public struct SwiftMutationGenerator: Sendable {
         // dictionary at every mutated expression can perturb timing-sensitive async tests.
         private static let activeID = ProcessInfo.processInfo.environment["SWIFT_MUTATION_ID"]
         private static let activationFile = ProcessInfo.processInfo.environment["SWIFT_MUTATION_ACTIVATION_FILE"]
+        private static let recordsReach = activeID == nil && ProcessInfo.processInfo.environment["SWIFT_MUTATION_RECORD_REACH"] == "1"
         private static let recorder = ActivationRecorder()
 
         public static func isActive(_ id: String) -> Bool {
-            guard activeID == id else { return false }
+            guard activeID == id else { if recordsReach { reached(id) }; return false }
             mark(id)
             return true
         }
 
         public static func shouldRunOriginal(_ id: String) -> Bool {
-            guard activeID == id else { return true }
+            guard activeID == id else { if recordsReach { reached(id) }; return true }
             mark(id)
             return false
+        }
+
+        // With no mutant active, the program runs the original code. A site that this run
+        // never reaches cannot be activated by the same tests, because an active mutant
+        // behaves exactly like the original until its site is reached.
+        private static func reached(_ id: String) {
+            recorder.recordOnce("reach:" + id) {
+                FileHandle.standardError.write(Data(("SWIFT_MUTATION_REACHED:" + id + "\n").utf8))
+            }
         }
 
         private static func mark(_ id: String) {

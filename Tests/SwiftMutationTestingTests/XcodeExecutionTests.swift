@@ -25,6 +25,8 @@ private final class FakeXcode: @unchecked Sendable {
     let failInactiveSchemaBaseline: Bool
     let failOriginalRecheck: Bool
     let failWithoutActivation: Bool
+    /// Mutant IDs that the fake tests never reach. Every other schema site is reported as reached.
+    var unreachedIDs: Set<String> = []
     init(failSchema: Bool = false, failOriginalBuild: Bool = false, timeoutFirstAttempt: Bool = false,
          mismatchBaseline: Bool = false, failInitialSchemaOnly: Bool = false,
          failInactiveSchemaBaseline: Bool = false, failOriginalRecheck: Bool = false,
@@ -89,10 +91,19 @@ private final class FakeXcode: @unchecked Sendable {
                 if failWithoutActivation { exit = 65 }
                 timeout = timeoutFirstAttempt && command.timeout == 10
             } else {
+                if text.contains("SWIFT_MUTATION_RECORD_REACH") {
+                    lock.lock(); let schema = buildSources.last ?? ""; lock.unlock()
+                    let sites = try NSRegularExpression(pattern: #"(?:isActive|shouldRunOriginal)\("([0-9a-f]+)"\)"#)
+                    for site in sites.matches(in: schema, range: NSRange(schema.startIndex..., in: schema)) {
+                        if let range = Range(site.range(at: 1), in: schema), !unreachedIDs.contains(String(schema[range])) {
+                            output += "SWIFT_MUTATION_REACHED:\(schema[range])\n"
+                        }
+                    }
+                }
                 lock.lock(); activeBaselines += 1; maximumActiveBaselines = max(maximumActiveBaselines, activeBaselines); lock.unlock()
                 Thread.sleep(forTimeInterval: 0.05)
                 lock.lock(); activeBaselines -= 1; lock.unlock()
-                output = "Executed \(mismatchBaseline && file.path.contains("worker-2") ? 3 : 2) tests\n"
+                output += "Executed \(mismatchBaseline && file.path.contains("worker-2") ? 3 : 2) tests\n"
                 if failInactiveSchemaBaseline && command.outputFile.lastPathComponent.hasPrefix("inactive-schema-worker-") { exit = 65 }
                 if failOriginalRecheck && command.outputFile.lastPathComponent.hasPrefix("baseline-recheck-worker-") { exit = 65 }
             }
@@ -103,7 +114,7 @@ private final class FakeXcode: @unchecked Sendable {
 
 @Suite("Xcode scheduling", .serialized)
 struct XcodeExecutionTests {
-    private func campaign(_ fake: FakeXcode, workers: Int = 2, jobs: Int? = 2, reusableWorkers: URL? = nil) throws -> XcodeMutationExecutionResult {
+    private func campaign(_ fake: FakeXcode, workers: Int = 2, jobs: Int? = 2, reusableWorkers: URL? = nil, runUnreached: Bool = false) throws -> XcodeMutationExecutionResult {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Executor \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -111,7 +122,7 @@ struct XcodeExecutionTests {
         try source.write(to: root.appendingPathComponent("Rules.swift"), atomically: true, encoding: .utf8)
         let config = RunConfiguration(project: .init(kind: .xcodeProject, path: "Fixture.xcodeproj", scheme: "Fixture", testTarget: "FixtureTests"), operators: [.boolean, .logical], operatorTier: "experimental", timeouts: .init(buildSeconds: 10, baselineSeconds: 10, mutantSeconds: 10), parallelism: workers)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("report/logs"), withIntermediateDirectories: true)
-        let executor = XcodeMutationExecutor(configuration: config, adapter: .init(project: config.project, selection: .init(), xcodeBuildOptions: .init(jobs: jobs, reuseSimulatorWorkers: reusableWorkers != nil)),
+        let executor = XcodeMutationExecutor(configuration: config, adapter: .init(project: config.project, selection: .init(), xcodeBuildOptions: .init(jobs: jobs, reuseSimulatorWorkers: reusableWorkers != nil, runUnreachedMutants: runUnreached)),
             selection: .init(identifiers: [], allTests: true), sandbox: root, output: root.appendingPathComponent("report"), sources: ["Rules.swift": source],
             onVerdict: { _, _ in }, onCompletion: { _, _ in }, commandRunner: fake.run, cleanupRunner: fake.run,
             workerRegistryDirectory: root.appendingPathComponent("registry"), reusableWorkerDirectory: reusableWorkers)
@@ -310,6 +321,29 @@ struct XcodeExecutionTests {
         defer { _ = replaced.cleanup() }
         #expect(replaced.workers[0].simulatorID != kept)
         #expect(replaced.reusedWorkerIDs.isEmpty)
+    }
+
+    @Test("schema mutants no selected test reaches are scored without a test run")
+    func unreachedMutantsSkipRuns() throws {
+        let probe = FakeXcode()
+        let full = try campaign(probe, workers: 2)
+        let ids = Array(full.records.keys).sorted()
+        #expect(ids.count >= 2)
+        let fake = FakeXcode()
+        fake.unreachedIDs = [ids[0]]
+        let result = try campaign(fake, workers: 2)
+        let skipped = try #require(result.records[ids[0]])
+        #expect(skipped.status == .noCoverage && skipped.activated == false)
+        #expect(skipped.message?.contains("No selected test reached") == true)
+        #expect(!fake.attempts.contains { $0.0 == ids[0] })
+        #expect(result.records.filter { $0.key != ids[0] }.allSatisfy { $0.value.activated })
+        #expect(result.mutantTestRunCount == full.mutantTestRunCount - 1)
+
+        let everything = FakeXcode()
+        everything.unreachedIDs = Set(ids)
+        let forced = try campaign(everything, workers: 2, runUnreached: true)
+        #expect(forced.mutantTestRunCount == full.mutantTestRunCount)
+        #expect(XcodeMutationExecutor.reachedMutants(in: "x\nSWIFT_MUTATION_REACHED:ab12\nSWIFT_MUTATION_REACHED:cd34\r\n") == ["ab12", "cd34"])
     }
 
     @Test("different baseline counts abort before any mutant runs and clean both workers")

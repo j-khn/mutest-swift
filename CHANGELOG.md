@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.14 — 2026-11-28
+
+- Score schema mutants that no selected test reaches as no coverage without a separate Xcode test run. The inactive schema run records the reached sites. Pass `--run-unreached-mutants` to run every mutant.
+- Run the inactive schema validation on all simulator workers at the same time instead of one after another.
+
 ## v0.3.13 — 2026-11-28
 
 - Add `--reuse-simulator-workers` to keep worker simulators booted between runs. A newly created simulator made each Xcode test command start 10 to 65 seconds slower than a settled one. Reused simulators have the previous run's test host apps removed before the baseline.
