@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.15 — unreleased
+
+- Attach a prebuilt macOS (Apple silicon) binary, `mutest-swift-vX.Y.Z-macos-arm64.tar.gz`, with its SHA-256 file and build provenance to each release. CI workflows can download and check it instead of building mutest-swift.
+
 ## v0.3.14 — 2026-11-28
 
 - Score schema mutants that no selected test reaches as no coverage without a separate Xcode test run. The inactive schema run records the reached sites. Pass `--run-unreached-mutants` to run every mutant.

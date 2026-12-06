@@ -353,6 +353,12 @@ gh attestation verify mutest-swift-v0.3.14.tar.gz --owner j-khn
 
 To verify the signed tag, fetch it and run `git tag -v v0.3.14` in a clone of the repository.
 
+Each release also has a prebuilt macOS (Apple silicon) binary,
+`mutest-swift-vX.Y.Z-macos-arm64.tar.gz`, with a `.sha256` file and build
+provenance. A CI job can download it, check the SHA-256 against a value pinned in
+the workflow, and run `swift-mutation-testing` without building it. It is built
+with `Scripts/package-macos-binary.sh`, which the macOS CI also runs.
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
