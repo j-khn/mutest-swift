@@ -29,6 +29,11 @@ jobs:
         id: cli
         run: swift build --product swift-mutation-testing
 
+      - name: Package the macOS binary (same script as the release)
+        run: |
+          version="$("$(swift build --show-bin-path)/swift-mutation-testing" version | awk '{print $2}')"
+          bash Scripts/package-macos-binary.sh "$version" "$RUNNER_TEMP/mutest-binary"
+
       - name: Check out the pinned iOS integration fixture
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
