@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.15 — unreleased
+## v0.3.15 — 2026-12-06
 
 - Attach a prebuilt macOS (Apple silicon) binary, `mutest-swift-vX.Y.Z-macos-arm64.tar.gz`, with its SHA-256 file and build provenance to each release. CI workflows can download and check it instead of building mutest-swift.
 
