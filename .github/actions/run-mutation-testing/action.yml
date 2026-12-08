@@ -177,6 +177,14 @@ inputs:
     description: Optional path to a CLI built by the build-cli action
     required: false
     default: ""
+  prebuilt-version:
+    description: Optional mutest-swift release, such as 0.3.15, whose prebuilt macOS (Apple silicon) binary replaces the build from source. Requires prebuilt-sha256 and a macOS arm64 runner.
+    required: false
+    default: ""
+  prebuilt-sha256:
+    description: SHA-256 of the prebuilt archive mutest-swift-vVERSION-macos-arm64.tar.gz, from the release's .sha256 file
+    required: false
+    default: ""
 outputs:
   report-directory:
     description: Directory containing report.md and report.json
@@ -234,9 +242,12 @@ runs:
         INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_OUTPUT_PATH: ${{ inputs.output-path }}
         INPUT_TOOL_PATH: ${{ inputs.tool-path }}
+        INPUT_PREBUILT_VERSION: ${{ inputs.prebuilt-version }}
+        INPUT_PREBUILT_SHA256: ${{ inputs.prebuilt-sha256 }}
       run: |
         set -euo pipefail
         engine_path="$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)"
+        MUTEST_RELEASE_REPOSITORY="j-khn/mutest-swift"
         project_path="${INPUT_PROJECT:-$INPUT_PROJECT_PATH}"
         if [[ -z "$project_path" ]]; then
           echo "Set the required 'project' input to a Swift package, .xcodeproj, or .xcworkspace path." >&2
@@ -320,6 +331,32 @@ runs:
         if [[ -n "$tool_binary" ]]; then
           if [[ ! -x "$tool_binary" ]]; then
             echo "Provided mutest-swift CLI is not executable: $tool_binary" >&2
+            exit 1
+          fi
+          "$tool_binary" version
+        elif [[ -n "$INPUT_PREBUILT_VERSION" ]]; then
+          # Download the release's prebuilt binary and check it against the SHA-256 supplied by the
+          # workflow, instead of building mutest-swift and swift-syntax from source.
+          if [[ ! "$INPUT_PREBUILT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "prebuilt-version must look like 0.3.15 (without a v prefix)." >&2
+            exit 1
+          fi
+          if [[ ! "$INPUT_PREBUILT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "Set prebuilt-sha256 to the 64-character SHA-256 of the prebuilt archive." >&2
+            exit 1
+          fi
+          if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
+            echo "The prebuilt binary is for macOS on Apple silicon. Remove prebuilt-version to build from source." >&2
+            exit 1
+          fi
+          prebuilt_name="mutest-swift-v$INPUT_PREBUILT_VERSION-macos-arm64"
+          prebuilt_directory="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mutest-swift-prebuilt.XXXXXX")"
+          curl -fL "https://github.com/$MUTEST_RELEASE_REPOSITORY/releases/download/v$INPUT_PREBUILT_VERSION/$prebuilt_name.tar.gz" -o "$prebuilt_directory/archive.tar.gz"
+          printf '%s  %s\n' "$INPUT_PREBUILT_SHA256" "$prebuilt_directory/archive.tar.gz" | shasum -a 256 --check
+          tar -xzf "$prebuilt_directory/archive.tar.gz" -C "$prebuilt_directory" --strip-components 1
+          tool_binary="$prebuilt_directory/swift-mutation-testing"
+          if [[ ! -x "$tool_binary" ]]; then
+            echo "The prebuilt archive has no swift-mutation-testing program." >&2
             exit 1
           fi
           "$tool_binary" version

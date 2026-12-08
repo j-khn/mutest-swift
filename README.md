@@ -310,6 +310,8 @@ The repository also provides a reusable GitHub Action for environments that perm
 | `output` | Folder; default `.swift-mutation-testing` | Where reports are written; matches `--output`. |
 | `artifact-name` | Default `swift-mutation-testing-report` | Uploaded report name; set a different name for each matrix job. |
 | `tool-path` | Executable path; blank by default | Use a previously built CLI. Usually leave blank. |
+| `prebuilt-version` | Release such as `0.3.16`; blank by default | Download that release's prebuilt macOS (Apple silicon) binary instead of building mutest-swift. Needs `prebuilt-sha256` and an arm64 Mac runner. |
+| `prebuilt-sha256` | 64-character SHA-256 | Checksum of `mutest-swift-vVERSION-macos-arm64.tar.gz`, from the release's `.sha256` file. The step stops if the download does not match. |
 
 The older input names `project-path`, `source`, `suite`, `test`, `test-targets`, `destination`, `parallelism`, and `output-path` remain accepted as aliases.
 

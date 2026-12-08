@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.16 — 2026-12-08
+
+- The `run-mutation-testing` action takes `prebuilt-version` and `prebuilt-sha256` to download a release's prebuilt macOS binary and check it against the pinned SHA-256, instead of building mutest-swift and swift-syntax from source. This saves about a minute and a half per run on a hosted Mac.
+
 ## v0.3.15 — 2026-12-06
 
 - Attach a prebuilt macOS (Apple silicon) binary, `mutest-swift-vX.Y.Z-macos-arm64.tar.gz`, with its SHA-256 file and build provenance to each release. CI workflows can download and check it instead of building mutest-swift.
