@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.17 — unreleased
+
+- Stop generating `!(a == b)` when the `relational` operator already generates the same program as `a != b`, and the same for `!=`. Mutant counts are lower and scores can change slightly. Ordering comparisons such as `a < b` are still negated.
+
 ## v0.3.16 — 2026-12-08
 
 - The `run-mutation-testing` action takes `prebuilt-version` and `prebuilt-sha256` to download a release's prebuilt macOS binary and check it against the pinned SHA-256, instead of building mutest-swift and swift-syntax from source. This saves about a minute and a half per run on a hosted Mac.

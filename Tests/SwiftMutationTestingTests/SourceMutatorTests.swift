@@ -23,6 +23,40 @@ struct SourceMutatorTests {
         #expect(candidates.contains { $0.operatorID == .swapTernary })
     }
 
+    private func negations(of condition: String, operators: Set<MutationOperator> = [.relational, .negateConditional]) -> [String] {
+        SwiftMutationGenerator()
+            .generate(source: "func check() async throws { if \(condition) { work() } }", relativePath: "Sources/Rule.swift", operators: operators)
+            .filter { $0.operatorID == .negateConditional }
+            .map(\.replacement)
+    }
+
+    @Test("does not negate an equality condition that the relational operator already flips", arguments: [
+        "a == b", "a != b", "(a == b)", "a + 1 == b", "a == b ?? c", "try a() == b", "await a() != b",
+    ])
+    func equalityNegationSkipped(condition: String) {
+        #expect(negations(of: condition).isEmpty)
+        let relational = SwiftMutationGenerator()
+            .generate(source: "func check() async throws { if \(condition) { work() } }", relativePath: "Sources/Rule.swift", operators: [.relational, .negateConditional])
+        #expect(relational.map(\.operatorID) == [.relational])
+    }
+
+    @Test("still negates conditions that no relational mutant matches", arguments: [
+        "flag", "a < b", "a <= b", "a > b", "a >= b", "a == b && c", "c || a != b", "a === b", "check(a == b)", "a == b ? c : d", "a == b <+> c",
+    ])
+    func otherNegationsKept(condition: String) {
+        #expect(negations(of: condition) == ["!(\(condition))"])
+    }
+
+    @Test("negates an equality condition when the relational operator is off")
+    func equalityNegationWithoutRelational() {
+        #expect(negations(of: "a == b", operators: [.negateConditional]) == ["!(a == b)"])
+    }
+
+    @Test("checks each expression of a multi-condition clause on its own")
+    func equalityNegationInConditionList() {
+        #expect(negations(of: "a == b, flag, let c = d") == ["!(flag)"])
+    }
+
     @Test("generates a boolean literal mutation")
     func booleanLiteral() {
         let candidates = SwiftMutationGenerator().generate(source: "func enabled() -> Bool { true }", relativePath: "Sources/Rule.swift")

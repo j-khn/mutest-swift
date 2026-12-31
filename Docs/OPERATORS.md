@@ -10,7 +10,7 @@ The operator IDs are defined by the `MutationOperator` type in this repository. 
 | `boolean` | `true` ↔ `false` | Boolean literal expressions, except literals used in an exhaustive Boolean `switch` pattern. |
 | `logical` | `&&` ↔ `||` | Infix logical operators. Each operator occurrence is a separate first-order mutant. |
 | `arithmetic` | `+` ↔ `-`, `*` ↔ `/`, `%` → `*` | Infix arithmetic operators. Type and division-by-zero behavior is not statically proven; compile failures are unbuildable, runtime failures produce normal mutant test verdicts, and hung tests use the configured timeout. |
-| `negateConditional` | `condition` → `!(condition)` | Expression conditions in `if`, `guard`, and `while`, including each expression in a multi-condition clause. Pattern-binding conditions are not generated. |
+| `negateConditional` | `condition` → `!(condition)` | Expression conditions in `if`, `guard`, and `while`, including each expression in a multi-condition clause. Pattern-binding conditions are not generated. A condition that is a single `==` or `!=` comparison is skipped when `relational` is enabled, because `!(a == b)` is the same program as `a != b`. |
 | `swapTernary` | `condition ? then : else` → `condition ? else : then` | Swift ternary expressions with different branch expressions. The complete parsed condition is kept intact. |
 | `removeSideEffects` | A standalone call statement is skipped when its mutant ID is active | Standalone function-call expressions in code-block statements, except `print`, `debugPrint`, assertion/precondition/fatal-error calls, `self.init`, and `super.init`. Calls that are the sole statement in a body are skipped. The engine does not infer whether other calls are pure; equivalent survivors should be reviewed. |
 

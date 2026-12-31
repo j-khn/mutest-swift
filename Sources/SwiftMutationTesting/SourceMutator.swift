@@ -250,7 +250,8 @@ private final class CandidateVisitor: SyntaxVisitor {
 
     override func visit(_ node: ConditionElementSyntax) -> SyntaxVisitorContinueKind {
         guard enabled.contains(.negateConditional),
-              case .expression(let condition) = node.condition else { return .visitChildren }
+              case .expression(let condition) = node.condition,
+              !relationalCoversNegation(of: condition) else { return .visitChildren }
         let original = text(of: condition)
         add(condition, operator: .negateConditional, replacement: "!(\(original))")
         return .visitChildren
@@ -308,6 +309,42 @@ private final class CandidateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    /// `!(a == b)` is the same program as `a != b`, which the relational operator already
+    /// generates. Ordering comparisons are different: `!(a < b)` is `a >= b`, and the
+    /// relational operator only turns `<` into `<=` and `>`.
+    private func relationalCoversNegation(of condition: ExprSyntax) -> Bool {
+        guard enabled.contains(.relational) else { return false }
+        var expression = condition
+        while true {
+            if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1,
+               let element = tuple.elements.first, element.label == nil {
+                expression = element.expression
+            } else if let attempt = expression.as(TryExprSyntax.self), attempt.questionOrExclamationMark == nil {
+                expression = attempt.expression
+            } else if let suspension = expression.as(AwaitExprSyntax.self) {
+                expression = suspension.expression
+            } else {
+                break
+            }
+        }
+        guard let sequence = expression.as(SequenceExprSyntax.self) else { return false }
+        // The parser leaves operators unfolded. The comparison is the whole condition only when
+        // every other operator binds more tightly than it does.
+        var equalityCount = 0
+        for (index, element) in sequence.elements.enumerated() where index % 2 == 1 {
+            guard let symbol = element.as(BinaryOperatorExprSyntax.self)?.operator.text else { return false }
+            if symbol == "==" || symbol == "!=" {
+                equalityCount += 1
+            } else if !Self.tighterThanComparison.contains(symbol) {
+                return false
+            }
+        }
+        return equalityCount == 1
+    }
+
+    private static let tighterThanComparison: Set<String> = [
+        "+", "-", "*", "/", "%", "&+", "&-", "&*", "&", "|", "^", "<<", ">>", "??", "...", "..<",
+    ]
     private static let relational: [String: [String]] = [
         ">": [">=", "<"],
         ">=": [">", "<="],
