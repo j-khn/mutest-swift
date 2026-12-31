@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.17 — unreleased
+## v1.0.0 — 2026-12-31
 
 - Stop generating `!(a == b)` when the `relational` operator already generates the same program as `a != b`, and the same for `!=`. Mutant counts are lower and scores can change slightly. Ordering comparisons such as `a < b` are still negated.
 
