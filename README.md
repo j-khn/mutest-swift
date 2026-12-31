@@ -161,7 +161,7 @@ jobs:
           trap 'rm -rf "$tool_dir"' EXIT
           git -C "$tool_dir" init --quiet
           git -C "$tool_dir" remote add origin https://github.com/j-khn/mutest-swift.git
-          git -C "$tool_dir" fetch --depth 1 origin refs/tags/v0.3.16
+          git -C "$tool_dir" fetch --depth 1 origin refs/tags/v1.0.0
           git -C "$tool_dir" checkout --quiet --detach FETCH_HEAD
           swift build --package-path "$tool_dir" --product swift-mutation-testing
           bin_dir="$(swift build --package-path "$tool_dir" --show-bin-path)"
@@ -310,7 +310,7 @@ The repository also provides a reusable GitHub Action for environments that perm
 | `output` | Folder; default `.swift-mutation-testing` | Where reports are written; matches `--output`. |
 | `artifact-name` | Default `swift-mutation-testing-report` | Uploaded report name; set a different name for each matrix job. |
 | `tool-path` | Executable path; blank by default | Use a previously built CLI. Usually leave blank. |
-| `prebuilt-version` | Release such as `0.3.16`; blank by default | Download that release's prebuilt macOS (Apple silicon) binary instead of building mutest-swift. Needs `prebuilt-sha256` and an arm64 Mac runner. |
+| `prebuilt-version` | Release such as `1.0.0`; blank by default | Download that release's prebuilt macOS (Apple silicon) binary instead of building mutest-swift. Needs `prebuilt-sha256` and an arm64 Mac runner. |
 | `prebuilt-sha256` | 64-character SHA-256 | Checksum of `mutest-swift-vVERSION-macos-arm64.tar.gz`, from the release's `.sha256` file. The step stops if the download does not match. |
 
 The older input names `project-path`, `source`, `suite`, `test`, `test-targets`, `destination`, `parallelism`, and `output-path` remain accepted as aliases.
@@ -349,11 +349,11 @@ Maintainers publish releases from the **Signed release** workflow on `main`. Cho
 After downloading the archive and checksum into the same directory, verify them with:
 
 ```sh
-shasum -a 256 -c mutest-swift-v0.3.16.tar.gz.sha256
-gh attestation verify mutest-swift-v0.3.16.tar.gz --owner j-khn
+shasum -a 256 -c mutest-swift-v1.0.0.tar.gz.sha256
+gh attestation verify mutest-swift-v1.0.0.tar.gz --owner j-khn
 ```
 
-To verify the signed tag, fetch it and run `git tag -v v0.3.16` in a clone of the repository.
+To verify the signed tag, fetch it and run `git tag -v v1.0.0` in a clone of the repository.
 
 Each release also has a prebuilt macOS (Apple silicon) binary,
 `mutest-swift-vX.Y.Z-macos-arm64.tar.gz`, with a `.sha256` file and build
